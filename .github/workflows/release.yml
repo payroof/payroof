@@ -155,7 +155,7 @@ jobs:
           image="ghcr.io/payroof/payroof"
           version="${GITHUB_REF_NAME#v}"
           sources=()
-          for f in digests/*; do sources+=("$image@sha256:$(cat "$f")"); done
+          for f in digests/*; do sources+=("$image@$(cat "$f")"); done  # the file already holds "sha256:..."
           test "${#sources[@]}" -eq 2
           docker buildx imagetools create -t "$image:$version" -t "$image:latest" "${sources[@]}"
           docker buildx imagetools inspect "$image:$version"
