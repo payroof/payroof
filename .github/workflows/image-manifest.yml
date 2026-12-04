@@ -2,18 +2,14 @@ name: Publish image manifest
 # Manual recovery: merges the per-architecture image digests of a Release run into the
 # multi-arch manifest. Use it when the Release run built the images but failed to merge them.
 on:
-  workflow_dispatch:
-    inputs:
-      run_id:
-        description: Release workflow run that pushed the per-architecture images
-        required: true
-      version:
-        description: Version without the leading v (for example 0.4.0)
-        required: true
+  # Send with: gh api repos/payroof/payroof/dispatches -f event_type=publish-manifest \
+  #   -F client_payload[run_id]=<run id> -f client_payload[version]=<version>
+  repository_dispatch:
+    types: [publish-manifest]
 permissions: {}
 jobs:
   merge:
-    name: Publish ghcr.io/payroof/payroof ${{ inputs.version }}
+    name: Publish ghcr.io/payroof/payroof ${{ github.event.client_payload.version }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -26,7 +22,7 @@ jobs:
           path: digests
           pattern: digest-*
           merge-multiple: true
-          run-id: ${{ inputs.run_id }}
+          run-id: ${{ github.event.client_payload.run_id }}
           github-token: ${{ github.token }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -36,7 +32,7 @@ jobs:
           password: ${{ github.token }}
       - name: Publish the multi-arch manifest (linux/amd64, linux/arm64)
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ github.event.client_payload.version }}
         run: |
           image="ghcr.io/payroof/payroof"
           sources=()
