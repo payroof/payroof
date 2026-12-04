@@ -3,6 +3,12 @@
 All notable changes to this project are documented in this file. The format is based
 on Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [0.4.0] - 2026-12-04
+
+- The container image is multi-architecture: `linux/amd64` and `linux/arm64` (Apple Silicon, ARM servers). The release and CI builds run each architecture natively, and the two are published as one manifest under the version tag and `latest`.
+- Rust moves to 1.100.1 (toolchain, container base image and minimum supported Rust version, now 1.100).
+- Dependencies are updated to their latest releases: altcha 1.1.0, tokio 1.54.1, sqlx 0.9.1, toml 1.2.3, sha2 0.11.3, anyhow 1.0.105, url 2.5.9, zeroize 1.9.2 and flate2 1.1.11 (dev). Transitive dependencies are refreshed in `Cargo.lock`.
+
 ## [0.3.2] - 2026-11-20
 
 - Old block hashes are deleted. Earlier releases kept a row in `chain_blocks` for every block ever scanned, although only the newest ones are read (to detect a reorg), so an idle instance watching five chains grew by about 150 MB a day (2.8 GB in under three weeks). Each commit now keeps the newest 1024 hashes per chain (never fewer than the chain's `confirmations`) and deletes at most 5000 older ones, so an existing backlog drains in short transactions while scanning continues. The freed pages are reused; run `VACUUM` once with the service stopped to shrink an existing database file.

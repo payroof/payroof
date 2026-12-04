@@ -1,11 +1,11 @@
 # syntax=docker/dockerfile:1
 # Build: a static, size-optimised musl binary (see [profile.release] in Cargo.toml).
-FROM rust:1.99.1-alpine3.24@sha256:dc578ff3ca62ef489ad9ae743f477b94d98739c3092d0023490ecd417c2eebea AS builder
+FROM rust:1.100.1-alpine3.24@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS builder
 RUN apk add --no-cache build-base ca-certificates
 WORKDIR /build
 ENV CARGO_BUILD_JOBS=2
 # The image already contains the pinned toolchain; rustfmt/clippy aren't needed here.
-ENV RUSTUP_TOOLCHAIN=1.99.1
+ENV RUSTUP_TOOLCHAIN=1.100.1
 COPY Cargo.toml Cargo.lock ./
 COPY migrations migrations
 COPY src src
