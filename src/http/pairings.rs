@@ -88,16 +88,22 @@ pub async fn approve(
     }
     let a = auth::auth(&app, &h, None, Some(Permission::Access)).await?;
     let mut tx = crate::db::write(&app.db).await?;
-    let pairing = sqlx::query("SELECT status,expires_at FROM pairings WHERE id_hash=?")
-        .bind(hash(&id))
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(Error::not_found)?;
+    let pairing =
+        sqlx::query("SELECT status,expires_at,permissions_json FROM pairings WHERE id_hash=?")
+            .bind(hash(&id))
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(Error::not_found)?;
     if pairing.get::<i64, _>("expires_at") <= now() {
         return Err(Error::gone("pairing_expired"));
     }
     if pairing.get::<String, _>("status") != "pending" {
         return Err(Error::conflict("pairing_unavailable"));
+    }
+    // As with creating access directly, an approver never delegates more than it holds.
+    let requested = auth::stored_permissions(pairing.get("permissions_json"))?;
+    if requested.iter().any(|p| !a.permissions.contains(p)) {
+        return Err(Error::denied());
     }
     let n = sqlx::query(
         "UPDATE pairings SET status='approved',project_id=?,approver=?

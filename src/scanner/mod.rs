@@ -106,6 +106,9 @@ fn text(v: &Value, key: &str) -> anyhow::Result<String> {
         .ok_or_else(|| anyhow::anyhow!("missing RPC field"))?
         .to_ascii_lowercase())
 }
+/// Records a state transition of a transfer and queues its deliveries. Called exactly once per
+/// transition (`seen` on insert or revival, `confirmed`, `orphaned`), so a transfer that is seen,
+/// orphaned and seen again has one event for each.
 async fn emit(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     transfer: &str,
@@ -134,9 +137,9 @@ async fn emit(
             "hash": r.get::<String,_>("block_hash")
         }
     });
-    let n = sqlx::query(
+    sqlx::query(
         "INSERT INTO transfer_events(id,transfer_id,event,payload_json,created_at)
-         VALUES(?,?,?,?,?) ON CONFLICT(transfer_id,event) DO NOTHING",
+         VALUES(?,?,?,?,?)",
     )
     .bind(&eid)
     .bind(transfer)
@@ -144,18 +147,39 @@ async fn emit(
     .bind(payload.to_string())
     .bind(now())
     .execute(&mut **tx)
-    .await?
-    .rows_affected();
-    if n == 1 {
-        let rows = sqlx::query("SELECT id,events_json FROM webhooks WHERE project_id=?")
-            .bind(r.get::<i64, _>("project_id"))
-            .fetch_all(&mut **tx)
+    .await?;
+    if event == "orphaned" {
+        // Only a receiver that was actually sent the latest `seen` needs to retract it.
+        sqlx::query(
+            "INSERT INTO webhook_deliveries(webhook_id,event_id,next_attempt_at)
+             SELECT d.webhook_id,?,? FROM webhook_deliveries d
+             JOIN transfer_events e ON e.id=d.event_id
+             WHERE e.transfer_id=? AND e.event='seen' AND d.sent_at IS NOT NULL
+               AND e.rowid=(SELECT MAX(rowid) FROM transfer_events
+                            WHERE transfer_id=e.transfer_id AND event='seen')",
+        )
+        .bind(&eid)
+        .bind(now())
+        .bind(transfer)
+        .execute(&mut **tx)
+        .await?;
+        return Ok(());
+    }
+    let rows = sqlx::query("SELECT id,events_json FROM webhooks WHERE project_id=?")
+        .bind(r.get::<i64, _>("project_id"))
+        .fetch_all(&mut **tx)
+        .await?;
+    for wh in rows {
+        let events: Vec<String> = serde_json::from_str(wh.get("events_json"))?;
+        if events.iter().any(|e| e == event) {
+            sqlx::query(
+                "INSERT INTO webhook_deliveries(webhook_id,event_id,next_attempt_at) VALUES(?,?,?)",
+            )
+            .bind(wh.get::<String, _>("id"))
+            .bind(&eid)
+            .bind(now())
+            .execute(&mut **tx)
             .await?;
-        for wh in rows {
-            let events: Vec<String> = serde_json::from_str(wh.get("events_json"))?;
-            if events.iter().any(|e| e == event) {
-                sqlx::query("INSERT INTO webhook_deliveries(webhook_id,event_id,next_attempt_at) VALUES(?,?,?)").bind(wh.get::<String,_>("id")).bind(&eid).bind(now()).execute(&mut **tx).await?;
-            }
         }
     }
     Ok(())
@@ -496,13 +520,17 @@ async fn rewind(app: &App, chain: &Chain, next: i64) -> anyhow::Result<()> {
         "reorg crosses confirmed transfer; operator review required"
     );
     let mut tx = crate::db::write(&app.db).await?;
-    sqlx::query(
-        "UPDATE transfers SET state='orphaned' WHERE chain=? AND block_height>=? AND state='seen'",
+    let orphaned: Vec<String> = sqlx::query_scalar(
+        "UPDATE transfers SET state='orphaned' WHERE chain=? AND block_height>=? AND state='seen'
+         RETURNING id",
     )
     .bind(&chain.id)
     .bind(next - 1)
-    .execute(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
+    for transfer in &orphaned {
+        emit(&mut tx, transfer, "orphaned").await?;
+    }
     sqlx::query(
         "DELETE FROM webhook_deliveries WHERE sent_at IS NULL AND event_id IN
          (SELECT e.id FROM transfer_events e JOIN transfers t ON t.id=e.transfer_id
@@ -821,7 +849,9 @@ async fn commit(app: &App, chain: &Chain, blocks: &[Observed]) -> anyhow::Result
                     .await?;
             for r in rows {
                 let tid = id("tr_")?;
-                sqlx::query(
+                // One row only when inserted or revived from `orphaned`; re-observing a live
+                // transfer changes nothing, so `seen` is emitted once per real transition.
+                let changed = sqlx::query(
                     "INSERT INTO transfers
                      (id,project_id,mapping_id,chain,asset,address,transaction_id,
                       event_index,amount,state,block_height,block_hash)
@@ -843,7 +873,8 @@ async fn commit(app: &App, chain: &Chain, blocks: &[Observed]) -> anyhow::Result
                 .bind(next)
                 .bind(&block.hash)
                 .execute(&mut *tx)
-                .await?;
+                .await?
+                .rows_affected();
                 let stored: String = sqlx::query_scalar(
                     "SELECT id FROM transfers WHERE project_id=? AND chain=?
                      AND transaction_id=? AND event_index=? AND asset=? AND address=?",
@@ -856,7 +887,9 @@ async fn commit(app: &App, chain: &Chain, blocks: &[Observed]) -> anyhow::Result
                 .bind(&item.address)
                 .fetch_one(&mut *tx)
                 .await?;
-                emit(&mut tx, &stored, "seen").await?;
+                if changed == 1 {
+                    emit(&mut tx, &stored, "seen").await?;
+                }
             }
         }
         sqlx::query("INSERT INTO chain_blocks(chain,height,hash,parent_hash) VALUES(?,?,?,?)")

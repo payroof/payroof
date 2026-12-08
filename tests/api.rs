@@ -934,6 +934,176 @@ async fn path_feed_has_its_own_configured_rate_bucket() {
     );
 }
 #[tokio::test]
+async fn unverified_bearer_values_share_the_client_limit() {
+    let mut app = app().await;
+    Arc::get_mut(&mut app)
+        .unwrap()
+        .config
+        .limits
+        .reads_per_minute = 2;
+    let token = seeded(&app, "main", 1).await;
+    // Each unknown token would otherwise be a fresh identity with a full budget.
+    for fake in [format!("prf_{:0>43}", 1), format!("prf_{:0>43}", 2)] {
+        assert_eq!(
+            request(&app, "GET", "/v1/projects/main", &fake).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let (status, body) = request(&app, "GET", "/v1/projects/main", "not-a-token").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(body["error"], "rate_limited");
+    let identities: i64 = sqlx::query_scalar("SELECT COUNT(DISTINCT identity) FROM rate_limits")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(identities, 1);
+    // A live credential keeps a budget of its own.
+    assert_eq!(
+        request(&app, "GET", "/v1/projects/main", &token).await.0,
+        StatusCode::OK
+    );
+}
+#[tokio::test]
+async fn pairing_approval_never_exceeds_the_approver() {
+    use payroof::domain::access::Permission;
+    let app = app().await;
+    seeded(&app, "main", 1).await;
+    let pid: i64 = sqlx::query_scalar("SELECT id FROM projects")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    let mut tx = payroof::db::write(&app.db).await.unwrap();
+    let (_, approver) = http::auth::issue(&mut tx, pid, "approver", &[Permission::Access])
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let pairing = |permissions: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let (status, pair) = json_request(
+                &app,
+                "/v1/pairings",
+                serde_json::json!({"name":"app","permissions":permissions,"altcha":proof(&app,"pairing")}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED);
+            format!("/v1/pairings/{}", pair["id"].as_str().unwrap())
+        }
+    };
+    let broader = pairing(serde_json::json!(["access", "webhooks"])).await;
+    let (status, body) = request(&app, "PUT", &broader, &approver).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "permission_denied");
+    let (_, metadata) = request(&app, "GET", &broader, "").await;
+    assert_eq!(metadata["status"], "pending");
+    let within = pairing(serde_json::json!(["access"])).await;
+    assert_eq!(
+        request(&app, "PUT", &within, &approver).await.0,
+        StatusCode::NO_CONTENT
+    );
+}
+#[tokio::test]
+async fn webhook_receivers_are_isolated_and_corrupt_rows_do_not_stall_delivery() {
+    use std::sync::Mutex;
+    let app = app().await;
+    seeded(&app, "main", 1).await;
+    // Only the delivery tables matter here, not a full scanned transfer.
+    sqlx::query("PRAGMA foreign_keys=OFF")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    type Seen = Vec<(String, String, String, String, String)>; // path, id, timestamp, signature, body
+    let received: Arc<Mutex<Seen>> = Arc::default();
+    let recorder = received.clone();
+    let receiver = axum::Router::new().fallback(
+        move |uri: axum::http::Uri, h: axum::http::HeaderMap, body: String| {
+            let recorder = recorder.clone();
+            async move {
+                let header = |name: &str| h[name].to_str().unwrap().to_string();
+                recorder.lock().unwrap().push((
+                    uri.path().to_string(),
+                    header("payroof-id"),
+                    header("payroof-timestamp"),
+                    header("payroof-signature"),
+                    body,
+                ));
+                match uri.path() {
+                    "/down" => StatusCode::INTERNAL_SERVER_ERROR,
+                    _ => StatusCode::NO_CONTENT,
+                }
+            }
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, receiver).await.unwrap() });
+    let secret = payroof::security::secret::id("whsec_").unwrap();
+    for (webhook, path) in [("wh_up", "/up"), ("wh_down", "/down"), ("wh_broken", "/up")] {
+        let sealed = match webhook {
+            "wh_broken" => "corrupt".to_string(),
+            _ => payroof::security::secret::seal(
+                &app.master,
+                http::webhooks::aad(webhook).as_bytes(),
+                secret.as_bytes(),
+            )
+            .unwrap(),
+        };
+        sqlx::query("INSERT INTO webhooks(id,project_id,url,events_json,secret_ciphertext,created_at) VALUES(?,1,?,'[\"confirmed\"]',?,0)")
+            .bind(webhook).bind(format!("{base}{path}")).bind(sealed).execute(&app.db).await.unwrap();
+        for n in 0..2 {
+            let event = format!("evt_{webhook}_{n}");
+            sqlx::query("INSERT INTO transfer_events(id,transfer_id,event,payload_json,created_at) VALUES(?,?,'confirmed',?,0)")
+                .bind(&event).bind(&event).bind(format!("{{\"id\":\"{event}\"}}")).execute(&app.db).await.unwrap();
+            sqlx::query(
+                "INSERT INTO webhook_deliveries(webhook_id,event_id,next_attempt_at) VALUES(?,?,?)",
+            )
+            .bind(webhook)
+            .bind(&event)
+            .bind(n)
+            .execute(&app.db)
+            .await
+            .unwrap();
+        }
+    }
+    // The unreadable row fails the tick, but only after every other webhook was served.
+    assert!(payroof::delivery::tick(&app).await.is_err());
+    let seen = received.lock().unwrap().clone();
+    let ids = |path: &str| {
+        seen.iter()
+            .filter(|s| s.0 == path)
+            .map(|s| s.1.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids("/up"), ["evt_wh_up_0", "evt_wh_up_1"]);
+    // A failing receiver gets one attempt per tick, not one per queued event.
+    assert_eq!(ids("/down"), ["evt_wh_down_0"]);
+    let (_, _, timestamp, signature, body) = &seen[0];
+    let key = payroof::crypto::webhook::decode_webhook_secret(&secret).unwrap();
+    payroof::crypto::webhook::verify_webhook(
+        &key,
+        timestamp.parse().unwrap(),
+        body.as_bytes(),
+        signature,
+        payroof::time::now(),
+    )
+    .unwrap();
+    let state = |sql: &'static str| {
+        let app = app.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(sql)
+                .fetch_one(&app.db)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(state("SELECT COUNT(*) FROM webhook_deliveries WHERE webhook_id='wh_up' AND sent_at IS NOT NULL").await, 2);
+    assert_eq!(state("SELECT COUNT(*) FROM webhook_deliveries WHERE webhook_id='wh_broken' AND failed_at IS NOT NULL AND attempts=0").await, 1);
+    // Unreadable rows are never retried: once each is marked, ticks succeed again.
+    assert!(payroof::delivery::tick(&app).await.is_err());
+    assert_eq!(state("SELECT COUNT(*) FROM webhook_deliveries WHERE webhook_id='wh_broken' AND failed_at IS NOT NULL").await, 2);
+    payroof::delivery::tick(&app).await.unwrap();
+}
+#[tokio::test]
 async fn corrupted_persisted_permissions_fail_closed() {
     let app = app().await;
     let token = seeded(&app, "main", 1).await;
@@ -1208,4 +1378,135 @@ async fn access_creation_is_subset_only_listed_without_token_and_revocable() {
             .0,
         StatusCode::UNAUTHORIZED
     );
+}
+async fn insert_transfer(
+    app: &App,
+    id: &str,
+    mapping: &str,
+    project: &str,
+    height: i64,
+    state: &str,
+) {
+    sqlx::query(
+        "INSERT INTO transfers(id,project_id,mapping_id,chain,asset,address,transaction_id,event_index,amount,state,block_height,block_hash)
+         SELECT ?,m.project_id,m.id,'eip155:1','eip155:1/slip44:60',m.address,'0xtx_'||?,0,'18446744073709551617',?,?,'0xhash'
+         FROM receive_mappings m JOIN projects p ON p.id=m.project_id WHERE p.project=? AND m.reference=?",
+    )
+    .bind(id)
+    .bind(id)
+    .bind(state)
+    .bind(height)
+    .bind(project)
+    .bind(mapping)
+    .execute(&app.db)
+    .await
+    .unwrap();
+}
+#[tokio::test]
+async fn a_reference_lists_its_transfers_in_order_with_orphaned_ones() {
+    let app = app().await;
+    let token = seeded(&app, "main", 1).await;
+    let other = seeded(&app, "other", 2).await;
+    let list = "/v1/projects/main/references/ORDER-1/transfers";
+    // Never allocated.
+    let (status, missing) = request(&app, "GET", list, &token).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(missing["error"], "not_found");
+    let (_, allocated) = request(&app, "PUT", "/v1/projects/main/references/ORDER-1", &token).await;
+    let address = allocated["destinations"][0]["address"].as_str().unwrap();
+    let (status, empty) = request(&app, "GET", list, &token).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        empty,
+        serde_json::json!({"project":"main","reference":"ORDER-1","address":address,"transfers":[]})
+    );
+    request(&app, "PUT", "/v1/projects/main/references/ORDER-2", &token).await;
+    request(&app, "PUT", "/v1/projects/other/references/ORDER-1", &other).await;
+    // Inserted out of order; ids sort the two transfers of block 7.
+    insert_transfer(&app, "tr_b", "ORDER-1", "main", 7, "confirmed").await;
+    insert_transfer(&app, "tr_c", "ORDER-1", "main", 3, "orphaned").await;
+    insert_transfer(&app, "tr_a", "ORDER-1", "main", 7, "seen").await;
+    insert_transfer(&app, "tr_x", "ORDER-2", "main", 1, "seen").await;
+    insert_transfer(&app, "tr_y", "ORDER-1", "other", 1, "seen").await;
+    let (status, body) = request(&app, "GET", list, &token).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["address"], address);
+    let rows = body["transfers"].as_array().unwrap();
+    let got: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|t| {
+            (
+                t["transfer"].as_str().unwrap(),
+                t["state"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("tr_c", "orphaned"),
+            ("tr_a", "seen"),
+            ("tr_b", "confirmed")
+        ]
+    );
+    assert_eq!(
+        rows[0],
+        serde_json::json!({
+            "transfer":"tr_c","chain":"eip155:1","asset":"eip155:1/slip44:60","address":address,
+            "transaction":"0xtx_tr_c","amount":"18446744073709551617","state":"orphaned",
+            "block":{"height":"3","hash":"0xhash"}
+        })
+    );
+    // The other project's reference of the same name has only its own transfer.
+    let (_, theirs) = request(
+        &app,
+        "GET",
+        "/v1/projects/other/references/ORDER-1/transfers",
+        &other,
+    )
+    .await;
+    assert_eq!(theirs["transfers"].as_array().unwrap().len(), 1);
+    assert_eq!(theirs["transfers"][0]["transfer"], "tr_y");
+    // Another project's token and unknown tokens are refused.
+    assert_eq!(
+        request(&app, "GET", list, &other).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(&app, "GET", list, "").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            "/v1/projects/main/references/bad%20ref/transfers",
+            &token
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+}
+#[tokio::test]
+async fn listing_transfers_needs_the_references_permission() {
+    let app = app().await;
+    let full = seeded(&app, "main", 1).await;
+    request(&app, "PUT", "/v1/projects/main/references/ORDER-1", &full).await;
+    let mut tx = payroof::db::write(&app.db).await.unwrap();
+    let (_, paths_only) = http::auth::issue(
+        &mut tx,
+        1,
+        "paths",
+        &[payroof::domain::access::Permission::Paths],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let list = "/v1/projects/main/references/ORDER-1/transfers";
+    assert_eq!(
+        request(&app, "GET", list, &paths_only).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(request(&app, "GET", list, &full).await.0, StatusCode::OK);
 }

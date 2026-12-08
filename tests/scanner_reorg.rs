@@ -463,8 +463,10 @@ async fn unconfirmed_reorg_orphans_and_removes_pending_seen_deliveries_then_resc
     assert_eq!(states(&app).await, vec!["orphaned", "orphaned"]);
     assert_eq!(next(&app).await, 1);
     assert_eq!(count(&app, "chain_blocks").await, 0);
-    assert_eq!(count(&app, "transfer_events").await, 2);
-    assert_eq!(count(&app, "webhook_deliveries").await, 1);
+    // Each of the two transfers gained an `orphaned` event, but only the one whose `seen` was
+    // sent has an `orphaned` delivery (besides that sent `seen`).
+    assert_eq!(count(&app, "transfer_events").await, 4);
+    assert_eq!(count(&app, "webhook_deliveries").await, 2);
     assert_eq!(sequence(&app).await, None);
     step(&app).await.unwrap();
     assert_eq!(next(&app).await, 2);
@@ -508,6 +510,74 @@ async fn unconfirmed_reorg_orphans_and_removes_pending_seen_deliveries_then_resc
         2
     );
     assert_eq!(sequence(&app).await, Some(1));
+}
+
+#[tokio::test]
+async fn a_transfer_seen_orphaned_seen_again_and_confirmed_emits_each_transition_once() {
+    let rpc = FakeRpc::start().await;
+    let app = app(&rpc, None).await;
+    seed(&app).await;
+    // A second receiver that never gets its `seen` delivered.
+    sqlx::query("INSERT INTO webhooks(id,project_id,url,events_json,secret_ciphertext,created_at) VALUES('wh_unsent',1,'http://127.0.0.1:1','[\"seen\"]','unused',0)").execute(&app.db).await.unwrap();
+    rpc.data.lock().unwrap().logs.clear();
+    step(&app).await.unwrap();
+    sqlx::query("UPDATE webhook_deliveries SET sent_at=1 WHERE webhook_id='wh_test'")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    // The block is replaced by one without the transaction.
+    rpc.data
+        .lock()
+        .unwrap()
+        .blocks
+        .insert(1, block(1, 11, 0, vec![]));
+    step(&app).await.unwrap();
+    step(&app).await.unwrap();
+    assert_eq!(states(&app).await, vec!["orphaned"]);
+    // The transaction is mined again, in a later block.
+    {
+        let mut data = rpc.data.lock().unwrap();
+        data.head = 2;
+        data.blocks.insert(2, block(2, 12, 11, vec![native(100)]));
+        data.receipts
+            .insert(hash(100), json!({"status":"0x1","blockHash":hash(12)}));
+    }
+    step(&app).await.unwrap();
+    assert_eq!(states(&app).await, vec!["seen"]);
+    // Re-observing a live transfer emits nothing more.
+    step(&app).await.unwrap();
+    {
+        let mut data = rpc.data.lock().unwrap();
+        data.head = 3;
+        data.blocks.insert(3, block(3, 13, 12, vec![]));
+    }
+    step(&app).await.unwrap();
+    assert_eq!(states(&app).await, vec!["confirmed"]);
+    let events: Vec<String> =
+        sqlx::query_scalar("SELECT event FROM transfer_events ORDER BY rowid")
+            .fetch_all(&app.db)
+            .await
+            .unwrap();
+    assert_eq!(events, ["seen", "orphaned", "seen", "confirmed"]);
+    let deliveries: Vec<(String, String, bool)> = sqlx::query_as(
+        "SELECT d.webhook_id,e.event,d.sent_at IS NOT NULL FROM webhook_deliveries d
+         JOIN transfer_events e ON e.id=d.event_id ORDER BY e.rowid,d.webhook_id",
+    )
+    .fetch_all(&app.db)
+    .await
+    .unwrap();
+    let row = |w: &str, e: &str, sent| (w.to_string(), e.to_string(), sent);
+    assert_eq!(
+        deliveries,
+        vec![
+            // wh_unsent's first `seen` was never sent, so it was dropped and it is told nothing.
+            row("wh_test", "seen", true),
+            row("wh_test", "orphaned", false),
+            row("wh_test", "seen", false),
+            row("wh_unsent", "seen", false),
+            row("wh_test", "confirmed", false),
+        ]
+    );
 }
 
 #[tokio::test]

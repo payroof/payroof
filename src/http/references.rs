@@ -103,3 +103,59 @@ pub async fn allocate(
         Json(json!({"project":p,"reference":reference,"destinations":destinations})),
     ))
 }
+/// Most transfers one listing returns. A reference is one order, so this is generous; it bounds
+/// the response without a pagination protocol.
+const MAX_TRANSFERS: i64 = 1000;
+/// A reference's transfers, orphaned ones included so a client can retract them. Lets a client
+/// reconcile an order without webhooks, which stop after their retries.
+pub async fn transfers(
+    State(app): State<App>,
+    Path((p, reference)): Path<(String, String)>,
+    h: HeaderMap,
+) -> Result<Json<Value>> {
+    if !identifiers::reference(&reference) {
+        return Err(Error::bad("invalid_reference"));
+    }
+    let a = auth::auth(&app, &h, Some(&p), Some(Permission::References)).await?;
+    let address: String = sqlx::query_scalar(
+        "SELECT address FROM receive_mappings WHERE project_id=? AND reference=?",
+    )
+    .bind(a.project_id)
+    .bind(&reference)
+    .fetch_optional(&app.db)
+    .await?
+    .ok_or_else(Error::not_found)?;
+    let rows = sqlx::query(
+        "SELECT t.id,t.chain,t.asset,t.address,t.transaction_id,t.amount,t.state,
+                t.block_height,t.block_hash
+         FROM transfers t JOIN receive_mappings m ON m.id=t.mapping_id AND m.project_id=t.project_id
+         WHERE m.project_id=? AND m.reference=?
+         ORDER BY t.block_height,t.id LIMIT ?",
+    )
+    .bind(a.project_id)
+    .bind(&reference)
+    .bind(MAX_TRANSFERS)
+    .fetch_all(&app.db)
+    .await?;
+    let transfers: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "transfer": r.get::<String,_>("id"),
+                "chain": r.get::<String,_>("chain"),
+                "asset": r.get::<String,_>("asset"),
+                "address": r.get::<String,_>("address"),
+                "transaction": r.get::<String,_>("transaction_id"),
+                "amount": r.get::<String,_>("amount"),
+                "state": r.get::<String,_>("state"),
+                "block": {
+                    "height": r.get::<i64,_>("block_height").to_string(),
+                    "hash": r.get::<String,_>("block_hash")
+                }
+            })
+        })
+        .collect();
+    Ok(Json(
+        json!({"project":p,"reference":reference,"address":address,"transfers":transfers}),
+    ))
+}

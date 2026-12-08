@@ -96,6 +96,21 @@ fn rate_bucket(
     };
     (format!("{method}:{scope}"), max)
 }
+/// The rate-limit identity of a request's live access credential, if it carries one.
+async fn credential(app: &App, h: &axum::http::HeaderMap) -> error::Result<Option<String>> {
+    let Some(token) = auth::bearer(h)
+        .ok()
+        .filter(|t| t.starts_with("prf_") && t.len() == 47)
+    else {
+        return Ok(None);
+    };
+    let id: Option<String> =
+        sqlx::query_scalar("SELECT id FROM access WHERE secret_hash=? AND revoked_at IS NULL")
+            .bind(crate::security::secret::hash(token))
+            .fetch_optional(&app.db)
+            .await?;
+    Ok(id.map(|id| format!("access:{id}")))
+}
 async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
     let request_id =
         crate::security::secret::id("req_").unwrap_or_else(|_| "req_unavailable".into());
@@ -118,14 +133,14 @@ async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
             || path == "/v1/pairings"
             || path.starts_with("/v1/recovery")
             || path == "/v1/altcha";
-        let identity = if public {
-            peer.clone()
-        } else {
-            req.headers()
-                .get("authorization")
-                .and_then(|h| h.to_str().ok())
-                .unwrap_or(&peer)
-                .to_string()
+        // A live credential is limited on its own; anything else (no token, an unknown or
+        // revoked one, a pairing poll secret) by client IP. Counting unverified header
+        // values would let one client mint unlimited identities and fill the counter table.
+        let identity = match public {
+            true => peer.clone(),
+            false => credential(&app, req.headers())
+                .await?
+                .unwrap_or_else(|| peer.clone()),
         };
         let l = &app.config.limits;
         if path != "/healthz" && path != "/readyz" {
@@ -206,6 +221,10 @@ pub fn router(app: App) -> Router {
             put(references::allocate).layer(tower::limit::ConcurrencyLimitLayer::new(
                 app.config.limits.allocation_concurrency,
             )),
+        )
+        .route(
+            "/v1/projects/{project}/references/{reference}/transfers",
+            get(references::transfers),
         )
         .route("/v1/projects/{project}/paths", get(paths::get))
         .route(

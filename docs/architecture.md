@@ -7,7 +7,7 @@ merchant's addresses, but it never sees a key that can spend from them.
 Wallet  -- project + recovery public key + watch root --> Payroof
 App     -- pairing request --> Wallet approves explicitly --> one-time access credential
 App     -- reference (e.g. an order) --> Payroof --> one derived address on every chain
-Payroof -- seen / confirmed (HMAC-signed) --> app webhook
+Payroof -- seen / confirmed / orphaned (HMAC-signed) --> app webhook
 Wallet  <-- new payment addresses and received payments -- Payroof
 ```
 
@@ -17,7 +17,7 @@ Wallet  <-- new payment addresses and received payments -- Payroof
   address the merchant's Wallet can verify and spend from.
 - **Multichain scanning**: exactly the native coins and ERC-20 tokens configured for
   each `eip155` chain, with confirmation depths, reorg handling and durable state.
-- **Signed webhooks**: `seen` and `confirmed` events with the transfer, address and
+- **Signed webhooks**: `seen`, `confirmed` and `orphaned` events with the transfer, address and
   amount; HMAC-signed, retried, SSRF-safe (HTTPS, public DNS, pinned). See the
   [webhook section](http-api.md#webhooks).
 - **Scoped access**: per-project revocable credentials with four permissions

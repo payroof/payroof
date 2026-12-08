@@ -16,6 +16,7 @@ Every route, request and response of the Payroof API. For running it, see the
 | POST | `/v1/projects` | ALTCHA `project` | 201 |
 | GET | `/v1/projects/{project}` | P, any permission | 200 |
 | PUT | `/v1/projects/{project}/references/{reference}` | P, `references` | 201 new / 200 existing |
+| GET | `/v1/projects/{project}/references/{reference}/transfers` | P, `references` | 200 |
 | GET | `/v1/projects/{project}/paths` | P, `paths` | 200, plain text |
 | GET | `/v1/projects/{project}/access` | P, `access` | 200 |
 | POST | `/v1/projects/{project}/access` | P, `access` | 201 |
@@ -113,6 +114,21 @@ References are case-sensitive opaque identifiers (1–128 ASCII letters/digits o
 `-._~`). Allocation is atomic and idempotent within a Project. Repeating
 a reference returns the same address. Internal indexes are never exposed here.
 
+`GET /v1/projects/my-store/references/ORDER-42/transfers` lists what the reference's
+address received, so an order can be reconciled without relying on webhooks (which
+stop after 20 attempts). It needs the same `references` permission as allocation:
+
+```json
+{"project":"my-store","reference":"ORDER-42","address":"0x...","transfers":[{"transfer":"tr_...","chain":"eip155:1","asset":"eip155:1/slip44:60","address":"0x...","transaction":"0x...","amount":"1000000000000000000","state":"confirmed","block":{"height":"12345","hash":"0x..."}}]}
+```
+
+Each transfer has the webhook payload's fields, plus `state`: `seen`, `confirmed` or
+`orphaned`. Orphaned transfers (their block left the canonical chain) are included so a
+client can retract them; a transfer that is observed again returns to `seen`. Transfers
+are ordered by block height, then `transfer`, and at most 1000 are returned (a reference
+is one order). A reference that was never allocated is `404 not_found`; a malformed one
+is `400 invalid_reference`. The request counts against the general read rate limit.
+
 Every project is watched for exactly the assets in the deployment configuration;
 projects cannot add any. `GET /v1/projects/my-store` lists each configured chain
 with its assets.
@@ -186,7 +202,8 @@ Viewing the URL does not approve or retrieve anything. `GET` returns:
 {"id":"pair_...","name":"Store integration","permissions":["references","webhooks"],"status":"pending","expires_at":"2026-10-08T00:05:00Z"}
 ```
 
-`PUT` requires a live Project credential with `access`, infers the Project from that
+`PUT` requires a live Project credential with `access` that holds every requested
+permission (otherwise 403 `permission_denied`), infers the Project from that
 token, and accepts no body or Project selector. Only pending, unexpired requests
 can be approved. Decline by not approving.
 
@@ -247,7 +264,7 @@ use the recovered token to inspect and revoke compromised access.
 → `{"id":"wh_...","url":"https://receiver.example/payroof","events":["seen","confirmed"],"secret":"whsec_..."}`
 
 Store the secret immediately. It is returned once. Events must be nonempty and
-unique, drawn from `seen` and `confirmed`. Maximum 10 webhooks per Project.
+unique, drawn from `seen` and `confirmed`; `orphaned` is not chosen separately (see below). Maximum 10 webhooks per Project.
 `GET /v1/projects/my-store/webhooks`:
 
 ```json
@@ -264,11 +281,20 @@ Delivery is POST JSON with `Payroof-Id`, `Payroof-Timestamp` (Unix seconds), and
 {"id":"evt_...","event":"confirmed","transfer":"...","project":"my-store","reference":"ORDER-42","chain":"eip155:1","asset":"eip155:1/slip44:60","address":"0x...","transaction":"0x...","amount":"1000000000000000000","block":{"height":"12345","hash":"0x..."}}
 ```
 
-`transfer` identifies the transfer across its `seen` and `confirmed` events. Amount is an integer in asset base units. Height is a decimal string. Decode the
+`event` is `seen`, `confirmed` or `orphaned`. `transfer` identifies the transfer across its events. Amount is an integer in asset base units. Height is a decimal string. Decode the
 base64url suffix of `whsec_` to 32 bytes and authenticate
 `ASCII(timestamp) || "." || raw HTTP body`. Verify in constant time **before**
 parsing, reject timestamps beyond ±300 seconds, and deduplicate `Payroof-Id`.
-Delivery retries with bounded exponential backoff/jitter, up to 20 attempts.
+Events are emitted exactly when a transfer changes state: `seen` when it is first
+observed or observed again after a reorg, `confirmed` when it reaches the chain's
+confirmations, and `orphaned` when a reorg removes its block. A transfer can therefore
+be seen, orphaned and seen again. A webhook receives `orphaned` for a transfer if and
+only if it was actually delivered (answered 2xx) that transfer's latest `seen`: a
+webhook subscribed to `seen` gets `orphaned` with it, one subscribed only to `confirmed`
+never does (it never received a `seen` to retract), and an undelivered `seen` is dropped
+instead. A confirmed transfer is never orphaned. Delivery retries with bounded exponential backoff/jitter, up to 20 attempts.
+Webhooks are delivered independently: each one receives its events in order, and a
+slow or failing receiver delays only its own events.
 Receivers should promptly return 2xx. Events are not an exactly-once settlement
 guarantee. Reorgs and downstream business policy still matter.
 

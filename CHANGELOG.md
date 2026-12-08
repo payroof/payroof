@@ -3,6 +3,15 @@
 All notable changes to this project are documented in this file. The format is based
 on Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [0.5.0] - 2026-12-08
+
+- Fixed: approving a pairing now requires the approving credential to hold every permission the pairing requests (403 `permission_denied` otherwise), as creating access directly already did. Before, a credential with only `access` could approve a pairing for `webhooks`, `paths` or `references`.
+- Fixed: requests whose bearer token is not a live credential are rate limited by client IP. Before, every distinct `Authorization` value counted as its own identity, so one client could fill the rate-limit table (`rate_limit_entries`) and make every new client receive 429 for several minutes.
+- Webhook delivery isolates receivers: up to 8 webhooks are served at once, each in order and at most 10 events per pass, and a receiver that fails is not tried again for its other events until the next pass. A slow or unreachable endpoint no longer delays other projects' webhooks. A stored delivery that cannot be read (corrupt payload or secret) is marked failed and logged instead of halting all deliveries.
+- Indexes for the due-delivery query (run every second) and the unconfirmed-transfer query (run on every committed block), which scanned their whole tables. Applied automatically at startup.
+- Added `GET /v1/projects/{project}/references/{reference}/transfers` (permission `references`): a reference's transfers with their state (`seen`, `confirmed`, `orphaned`), ordered by block height, at most 1000, so an order can be reconciled without webhooks.
+- Added the `orphaned` webhook event. A reorg that removes a `seen` transfer now emits it, delivered to the webhooks that were actually sent that transfer's latest `seen`; it needs no separate subscription. A transfer observed again after a reorg emits a new `seen`. Migration `0003` rebuilds `transfer_events` (a transfer can now have several events of one kind) and adds the index for the listing; it runs outside a transaction, as SQLite requires for a table rebuild.
+
 ## [0.4.0] - 2026-12-04
 
 - The container image is multi-architecture: `linux/amd64` and `linux/arm64` (Apple Silicon, ARM servers). The release and CI builds run each architecture natively, and the two are published as one manifest under the version tag and `latest`.
