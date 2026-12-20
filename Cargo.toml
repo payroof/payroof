@@ -18,26 +18,26 @@ altcha = "=1.1.0"
 axum = "=0.8.9"
 base64 = "=0.23.1"
 chacha20poly1305 = "=0.11.0"
-chrono = { version = "=0.4.45", features = ["serde"] }
+chrono = { version = "=0.4.46", features = ["serde"] }
 futures-util = { version = "=0.3.34", default-features = false, features = ["std", "alloc"] }
-getrandom = "=0.4.3"
+getrandom = "=0.4.4"
 hex = "=0.4.3"
 hmac = "=0.13.0"
 k256 = { version = "=0.14.0", default-features = false, features = ["arithmetic", "std"] }
 ed25519-dalek = { version = "=3.0.0", features = ["zeroize"] }
 num-bigint = "=0.5.1"
 reqwest = { version = "=0.13.5", default-features = false, features = ["json", "rustls", "gzip"] }
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
 sha2 = "=0.11.3"
 sha3 = "=0.12.0"
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 thiserror = "=2.0.21"
-tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
 toml = "=1.2.3"
 tower = { version = "=0.5.3", features = ["util", "limit"] }
-tracing = "=0.1.44"
-tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "json"] }
+tracing = "=0.1.45"
+tracing-subscriber = { version = "=0.3.24", features = ["env-filter", "json"] }
 url = "=2.5.9"
 zeroize = { version = "=1.9.2", features = ["derive", "serde"] }
 
