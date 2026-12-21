@@ -1,3 +1,4 @@
+//! The `payroof` binary: the server, and the `healthcheck` command the container image runs.
 use payroof::{App, config::Config};
 use std::sync::atomic::Ordering;
 #[tokio::main]

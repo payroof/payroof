@@ -1,3 +1,4 @@
+//! Access credentials: list, create and revoke.
 use super::{
     CheckedJson, auth,
     error::{Error, Result},
@@ -15,6 +16,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
+/// `GET /v1/projects/{project}/access`: the live credentials, oldest first.
 pub async fn list(
     State(app): State<App>,
     Path(p): Path<String>,
@@ -40,6 +42,7 @@ pub async fn list(
         .collect::<Result<Vec<Value>>>()?;
     Ok(Json(json!({"access":access})))
 }
+/// `DELETE /v1/projects/{project}/access/{id}`: revokes a credential (idempotent).
 pub async fn revoke(
     State(app): State<App>,
     Path((p, id)): Path<(String, String)>,
@@ -60,12 +63,14 @@ pub async fn revoke(
     }
     Ok(StatusCode::NO_CONTENT)
 }
+/// Body of access creation.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Create {
     name: String,
     permissions: Vec<Permission>,
 }
+/// `POST /v1/projects/{project}/access`: issues a credential with a subset of the caller's permissions.
 pub async fn create(
     State(app): State<App>,
     Path(p): Path<String>,
@@ -81,6 +86,7 @@ pub async fn create(
         return Err(Error::denied());
     }
     let mut tx = crate::db::write(&app.db).await?;
+    auth::ensure_room(&mut tx, a.project_id).await?;
     let (id, token) = auth::issue(&mut tx, a.project_id, &b.name, &b.permissions).await?;
     let created_at: i64 = sqlx::query_scalar("SELECT created_at FROM access WHERE id=?")
         .bind(&id)

@@ -1,3 +1,4 @@
+//! Webhook subscriptions: create (with its one-time secret), list, delete.
 use super::{
     CheckedJson, auth,
     error::{Error, Result},
@@ -16,6 +17,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
+/// Body of webhook creation.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Create {
@@ -33,9 +35,11 @@ fn validate(events: &[String]) -> Result<()> {
     }
     Ok(())
 }
+/// Authenticated context binding a webhook secret's ciphertext to its webhook.
 pub fn aad(id: &str) -> String {
     format!("payroof:v1:webhook:{id}:secret")
 }
+/// `POST /v1/projects/{project}/webhooks`: subscribes a URL; the secret is shown once.
 pub async fn create(
     State(app): State<App>,
     Path(p): Path<String>,
@@ -76,6 +80,7 @@ pub async fn create(
         Json(json!({"id":id,"url":b.url,"events":b.events,"secret":secret})),
     ))
 }
+/// `GET /v1/projects/{project}/webhooks`: subscriptions, never their secrets.
 pub async fn list(
     State(app): State<App>,
     Path(p): Path<String>,
@@ -100,6 +105,7 @@ pub async fn list(
         .collect::<Result<Vec<Value>>>()?;
     Ok(Json(json!({"webhooks":webhooks})))
 }
+/// `DELETE /v1/projects/{project}/webhooks/{id}`: removes a subscription and its queued deliveries.
 pub async fn delete(
     State(app): State<App>,
     Path((p, id)): Path<(String, String)>,

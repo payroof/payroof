@@ -1,0 +1,53 @@
+//! Transfer events: one row per state change, plus the webhook deliveries it causes.
+use crate::{delivery::queue, security::secret::id, time::now};
+use serde_json::json;
+use sqlx::{Row, Sqlite, Transaction};
+
+/// Records a state transition of a transfer and queues its deliveries. Called exactly once per
+/// transition (`seen` on insert or revival, `confirmed`, `orphaned`), so a transfer that is seen,
+/// orphaned and seen again has one event for each.
+pub(super) async fn record(
+    tx: &mut Transaction<'_, Sqlite>,
+    transfer: &str,
+    event: &str,
+) -> anyhow::Result<()> {
+    let r = sqlx::query(
+        "SELECT t.*,p.project,m.reference FROM transfers t
+         JOIN projects p ON p.id=t.project_id
+         JOIN receive_mappings m ON m.id=t.mapping_id WHERE t.id=?",
+    )
+    .bind(transfer)
+    .fetch_one(&mut **tx)
+    .await?;
+    let event_id = id("evt_")?;
+    let payload = json!({
+        "id": event_id, "event": event, "transfer": transfer,
+        "project": r.get::<String,_>("project"),
+        "reference": r.get::<String,_>("reference"),
+        "chain": r.get::<String,_>("chain"),
+        "asset": r.get::<String,_>("asset"),
+        "address": r.get::<String,_>("address"),
+        "from": r.get::<String,_>("sender"),
+        "transaction": r.get::<String,_>("transaction_id"),
+        "amount": r.get::<String,_>("amount"),
+        "block": {
+            "height": r.get::<i64,_>("block_height").to_string(),
+            "hash": r.get::<String,_>("block_hash")
+        }
+    });
+    sqlx::query(
+        "INSERT INTO transfer_events(id,transfer_id,event,payload_json,created_at)
+         VALUES(?,?,?,?,?)",
+    )
+    .bind(&event_id)
+    .bind(transfer)
+    .bind(event)
+    .bind(payload.to_string())
+    .bind(now())
+    .execute(&mut **tx)
+    .await?;
+    match event {
+        "orphaned" => queue::retract(tx, transfer, &event_id).await,
+        _ => queue::enqueue(tx, r.get("project_id"), transfer, &event_id, event).await,
+    }
+}

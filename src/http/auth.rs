@@ -1,7 +1,9 @@
+//! Bearer-token authentication, permissions and credential issuing.
 use super::error::{Error, Result};
 use crate::{App, domain::access::Permission, security::secret::hash};
 use axum::http::HeaderMap;
 use sqlx::Row;
+/// The bearer token of a request: exactly one well-formed `Authorization` header.
 pub fn bearer(h: &HeaderMap) -> Result<&str> {
     if h.get_all("authorization").iter().count() != 1 {
         return Err(Error::unauthorized());
@@ -16,16 +18,19 @@ pub fn bearer(h: &HeaderMap) -> Result<&str> {
     }
     Ok(s)
 }
+/// A verified credential.
 pub struct Auth {
     pub project_id: i64,
     pub access_id: String,
     pub permissions: Vec<Permission>,
 }
+/// Parses stored permissions; a malformed or invalid set fails closed as corrupt data.
 pub fn stored_permissions(raw: &str) -> Result<Vec<Permission>> {
     let p: Vec<Permission> = serde_json::from_str(raw)?;
     crate::domain::access::validate(&p).map_err(|_| Error::corrupt())?;
     Ok(p)
 }
+/// Authenticates the request's token, optionally for a named project and a required permission.
 pub async fn auth(
     app: &App,
     h: &HeaderMap,
@@ -69,6 +74,23 @@ pub fn valid_name(name: &str) -> Result<()> {
     }
     Ok(())
 }
+/// Most live credentials a project may hold; revoke one to make room.
+pub const MAX_ACCESS: i64 = 100;
+/// Fails with 409 `access_limit` when the project already holds [`MAX_ACCESS`] live credentials.
+/// Checked where a credential is delegated (access creation, pairing). Recovery does not call
+/// it: whoever proves the recovery key must always get in to revoke the others.
+pub async fn ensure_room(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, project: i64) -> Result<()> {
+    let live: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM access WHERE project_id=? AND revoked_at IS NULL")
+            .bind(project)
+            .fetch_one(&mut **tx)
+            .await?;
+    if live >= MAX_ACCESS {
+        return Err(Error::conflict("access_limit"));
+    }
+    Ok(())
+}
+/// Inserts a new credential and returns its id and the one-time token.
 pub async fn issue(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     project: i64,

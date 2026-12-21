@@ -1,9 +1,12 @@
+//! Payroof: watch-only payment references on EVM chains, a block scanner and signed webhooks.
+//! See `docs/architecture.md` for how the modules fit together.
 pub mod config;
 pub mod crypto;
 pub mod db;
 pub mod delivery;
 pub mod domain;
 pub mod http;
+pub mod maintenance;
 pub mod scanner;
 pub mod security;
 pub mod time;
@@ -11,6 +14,7 @@ pub mod workers;
 use sqlx::SqlitePool;
 use std::sync::{Arc, atomic::AtomicBool};
 use zeroize::Zeroizing;
+/// Everything a request or a worker needs: the database, configuration and keys.
 pub struct State {
     pub db: SqlitePool,
     pub config: config::Config,
@@ -20,7 +24,9 @@ pub struct State {
     /// Set on shutdown so /readyz fails while in-flight requests finish.
     pub draining: AtomicBool,
 }
+/// Shared handle to [`State`].
 pub type App = Arc<State>;
+/// Opens the database and loads the three keys from the environment; they must all differ.
 pub async fn startup(config: config::Config) -> anyhow::Result<App> {
     let db = db::connect(&config.database).await?;
     let key = security::secret::env_key("PAYROOF_ALTCHA_KEY")?;

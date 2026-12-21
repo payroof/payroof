@@ -1,5 +1,7 @@
+//! A watch root: public derivation material, its identity and fingerprint.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+/// The public key and chain code of a BIP-32 account.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WatchKey {
@@ -7,6 +9,7 @@ pub struct WatchKey {
     pub public_key: String,
     pub chain_code: String,
 }
+/// A BIP-32 public account that references are derived from.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WatchRoot {

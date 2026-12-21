@@ -1,3 +1,4 @@
+//! Recovery with the Ed25519 recovery key: challenge, then signed completion.
 use super::{
     CheckedJson, auth,
     error::{Error, Result},
@@ -18,12 +19,14 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
+/// Body of recovery start.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Challenge {
     recovery_key: RecoveryKey,
     altcha: altcha::Payload,
 }
+/// Body of recovery completion.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Complete {
@@ -59,6 +62,7 @@ pub async fn challenge(
         json!({"id":id,"challenge":challenge,"expires_in":120}),
     ))
 }
+/// `PUT /v1/recovery/{id}`: a valid signature over the challenge issues a full-permission credential.
 pub async fn complete(
     State(app): State<App>,
     Path(id): Path<String>,

@@ -1,3 +1,4 @@
+//! The API error type: a status and a stable machine-readable code.
 use axum::{
     Json,
     http::StatusCode,
@@ -5,6 +6,7 @@ use axum::{
 };
 use serde_json::json;
 pub type Result<T> = std::result::Result<T, Error>;
+/// An HTTP status and a stable error code (`snake_case`), rendered as JSON.
 #[derive(Debug)]
 pub struct Error(pub StatusCode, pub &'static str);
 impl Error {

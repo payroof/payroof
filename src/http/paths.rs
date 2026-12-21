@@ -1,3 +1,4 @@
+//! The plain-text feed of derivation paths a wallet should watch or sweep.
 use super::{
     auth,
     error::{Error, Result},
@@ -10,6 +11,7 @@ use axum::{
 };
 use serde::Deserialize;
 use sqlx::Row;
+/// Query of the paths feed.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Page {
@@ -17,6 +19,7 @@ pub struct Page {
     limit: Option<u32>,
     cursor: Option<String>,
 }
+/// `GET /v1/projects/{project}/paths`: derivation paths, `all` allocated or `confirmed` paid, paged by cursor.
 pub async fn get(
     State(app): State<App>,
     Path(p): Path<String>,
@@ -38,14 +41,17 @@ pub async fn get(
     {
         return Err(Error::bad("invalid_page"));
     }
-    let seq = if let Some(c) = q.cursor {
+    let seq: i64 = if let Some(c) = q.cursor {
         cursor::decode(&*app.cursor_key, a.project_id, scope, &c)
-            .map_err(|_| Error::bad("invalid_cursor"))?
+            .ok()
+            .and_then(|position| position.parse().ok())
+            .filter(|seq| *seq >= 0)
+            .ok_or_else(|| Error::bad("invalid_cursor"))?
     } else {
         0
     };
     let sql = if scope == "all" {
-        "SELECT address_index,allocated_sequence AS seq FROM receive_mappings WHERE project_id=? AND allocated_sequence>? ORDER BY allocated_sequence LIMIT ?"
+        "SELECT address_index,address_index+1 AS seq FROM receive_mappings WHERE project_id=? AND address_index>=? ORDER BY address_index LIMIT ?"
     } else {
         "SELECT address_index,confirmed_sequence AS seq FROM receive_mappings WHERE project_id=? AND confirmed_sequence>? ORDER BY confirmed_sequence LIMIT ?"
     };
@@ -71,7 +77,7 @@ pub async fn get(
             ("content-type", "text/plain; charset=utf-8".to_string()),
             (
                 "payroof-next-cursor",
-                cursor::encode(&*app.cursor_key, a.project_id, scope, last),
+                cursor::encode(&*app.cursor_key, a.project_id, scope, &last.to_string()),
             ),
             (
                 "payroof-has-more",

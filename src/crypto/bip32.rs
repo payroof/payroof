@@ -1,3 +1,4 @@
+//! BIP-32 public (non-hardened) child derivation and EVM addresses; no private key is ever involved.
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
 use k256::{
@@ -9,6 +10,7 @@ use sha3::{Digest, Keccak256};
 
 use crate::domain::watch_root::WatchKey;
 
+/// Why a derivation failed.
 #[derive(Debug, thiserror::Error)]
 pub enum DeriveError {
     #[error("invalid watch key")]
@@ -19,6 +21,7 @@ pub enum DeriveError {
     InvalidChild,
 }
 
+/// Decodes and validates a watch key into its compressed public key and chain code.
 pub fn decode_watch_key(w: &WatchKey) -> Result<([u8; 33], [u8; 32]), DeriveError> {
     let pk = URL_SAFE_NO_PAD
         .decode(&w.public_key)
@@ -62,6 +65,7 @@ fn evm_address(pubkey: &PublicKey) -> String {
     format!("0x{}", hex::encode(&hash[12..]))
 }
 
+/// The EVM address of the non-hardened child `index` of a watch key.
 pub fn derive_evm_address(watch: &WatchKey, index: u32) -> Result<String, DeriveError> {
     Ok(evm_address(&derive_public_child(watch, index)?))
 }

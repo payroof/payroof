@@ -330,7 +330,7 @@ async fn recovery_is_origin_bound_one_use_and_expiring() {
     let owner = ed25519_dalek::SigningKey::from_bytes(&[77; 32]);
     assert_eq!(
         created["permissions"],
-        serde_json::json!(["references", "paths", "webhooks", "access"])
+        serde_json::json!(["references", "paths", "webhooks", "access", "holdings"])
     );
     let public = URL_SAFE_NO_PAD.encode(owner.verifying_key().as_bytes());
     let (_, challenge) = json_request(
@@ -1048,18 +1048,19 @@ async fn webhook_receivers_are_isolated_and_corrupt_rows_do_not_stall_delivery()
             )
             .unwrap(),
         };
-        sqlx::query("INSERT INTO webhooks(id,project_id,url,events_json,secret_ciphertext,created_at) VALUES(?,1,?,'[\"confirmed\"]',?,0)")
+        sqlx::query("INSERT INTO webhooks(id,project_id,url,events_json,secret_ciphertext,created_at,next_attempt_at) VALUES(?,1,?,'[\"confirmed\"]',?,0,0)")
             .bind(webhook).bind(format!("{base}{path}")).bind(sealed).execute(&app.db).await.unwrap();
         for n in 0..2 {
             let event = format!("evt_{webhook}_{n}");
             sqlx::query("INSERT INTO transfer_events(id,transfer_id,event,payload_json,created_at) VALUES(?,?,'confirmed',?,0)")
                 .bind(&event).bind(&event).bind(format!("{{\"id\":\"{event}\"}}")).execute(&app.db).await.unwrap();
             sqlx::query(
-                "INSERT INTO webhook_deliveries(webhook_id,event_id,next_attempt_at) VALUES(?,?,?)",
+                "INSERT INTO webhook_deliveries(webhook_id,event_id,transfer_id,event,created_at)
+                 VALUES(?,?,?,'confirmed',0)",
             )
             .bind(webhook)
             .bind(&event)
-            .bind(n)
+            .bind(&event)
             .execute(&app.db)
             .await
             .unwrap();
@@ -1388,8 +1389,8 @@ async fn insert_transfer(
     state: &str,
 ) {
     sqlx::query(
-        "INSERT INTO transfers(id,project_id,mapping_id,chain,asset,address,transaction_id,event_index,amount,state,block_height,block_hash)
-         SELECT ?,m.project_id,m.id,'eip155:1','eip155:1/slip44:60',m.address,'0xtx_'||?,0,'18446744073709551617',?,?,'0xhash'
+        "INSERT INTO transfers(id,project_id,mapping_id,chain,asset,address,sender,transaction_id,event_index,amount,state,block_height,block_hash)
+         SELECT ?,m.project_id,m.id,'eip155:1','eip155:1/slip44:60',m.address,'0x00000000000000000000000000000000000000aa','0xtx_'||?,0,'18446744073709551617',?,?,'0xhash'
          FROM receive_mappings m JOIN projects p ON p.id=m.project_id WHERE p.project=? AND m.reference=?",
     )
     .bind(id)
@@ -1453,6 +1454,7 @@ async fn a_reference_lists_its_transfers_in_order_with_orphaned_ones() {
         rows[0],
         serde_json::json!({
             "transfer":"tr_c","chain":"eip155:1","asset":"eip155:1/slip44:60","address":address,
+            "from":"0x00000000000000000000000000000000000000aa",
             "transaction":"0xtx_tr_c","amount":"18446744073709551617","state":"orphaned",
             "block":{"height":"3","hash":"0xhash"}
         })
@@ -1509,4 +1511,401 @@ async fn listing_transfers_needs_the_references_permission() {
         StatusCode::FORBIDDEN
     );
     assert_eq!(request(&app, "GET", list, &full).await.0, StatusCode::OK);
+}
+
+/// Regression: a rate-limit bucket used to include the request path and the HTTP method as sent,
+/// so a client could spread requests over endless distinct paths or methods, never reach any
+/// limit, and fill the counter table until every new client was refused.
+#[tokio::test]
+async fn rate_limit_buckets_come_from_a_fixed_set_not_from_request_text() {
+    let app = app().await;
+    let limit = app.config.limits.recovery_per_minute;
+    let body = serde_json::json!({"signature":"x","name":"n"});
+    let mut statuses = Vec::new();
+    for n in 0..=limit {
+        let path = format!("/v1/recovery/rcv_{n}");
+        statuses.push(json_method(&app, "PUT", &path, body.clone()).await.0);
+    }
+    assert_eq!(
+        statuses.last(),
+        Some(&StatusCode::TOO_MANY_REQUESTS),
+        "distinct recovery ids share one budget: {statuses:?}"
+    );
+    // Arbitrary methods and unknown paths share a bucket too.
+    for n in 0..50 {
+        let _ = request(&app, &format!("METHOD{n}"), &format!("/v1/unknown/{n}"), "").await;
+    }
+    let buckets: i64 = sqlx::query_scalar("SELECT COUNT(DISTINCT bucket) FROM rate_limits")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert!(buckets <= 3, "buckets: {buckets}");
+}
+
+#[tokio::test]
+async fn a_project_holds_a_bounded_number_of_live_credentials() {
+    let app = app().await;
+    let token = seeded(&app, "main", 1).await;
+    let mut tx = payroof::db::write(&app.db).await.unwrap();
+    for _ in 1..http::auth::MAX_ACCESS {
+        let (_, _) = http::auth::issue(&mut tx, 1, "extra", &ALL).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    let path = "/v1/projects/main/access";
+    let new = serde_json::json!({"name":"One too many","permissions":["paths"]});
+    let (status, body) = json_auth_method(&app, "POST", path, new.clone(), &token).await;
+    assert_eq!(
+        (status, &body["error"]),
+        (StatusCode::CONFLICT, &"access_limit".into())
+    );
+    // Revoking one makes room.
+    let (_, listed) = request(&app, "GET", path, &token).await;
+    let victim = listed["access"][1]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        request(&app, "DELETE", &format!("{path}/{victim}"), &token)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        json_auth_method(&app, "POST", path, new, &token).await.0,
+        StatusCode::CREATED
+    );
+}
+
+const HELD: &str = "eip155:1/erc20:0x1111111111111111111111111111111111111111";
+const HELD_PATH: &str = "eip155:1%2Ferc20:0x1111111111111111111111111111111111111111";
+
+/// Gives the reference's address a balance the way the scanner stores one (32 big-endian bytes).
+async fn hold(app: &App, project: &str, reference: &str, asset: &str, balance: u64, payers: &str) {
+    let mut bytes = [0u8; 32];
+    bytes[24..].copy_from_slice(&balance.to_be_bytes());
+    sqlx::query(
+        "INSERT INTO holdings(mapping_id,asset,project_id,address_index,balance,approximate,payers_json)
+         SELECT m.id,?,m.project_id,m.address_index,?,?,? FROM receive_mappings m
+         JOIN projects p ON p.id=m.project_id WHERE p.project=? AND m.reference=?",
+    )
+    .bind(asset)
+    .bind(bytes.as_slice())
+    .bind(reference == "E")
+    .bind(payers)
+    .bind(project)
+    .bind(reference)
+    .execute(&app.db)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn holdings_list_addresses_largest_first_in_pages_and_totals_come_from_the_aggregate() {
+    let app = app().await;
+    let token = seeded(&app, "main", 1).await;
+    let other = seeded(&app, "other", 2).await;
+    for reference in ["A", "B", "C", "D", "E"] {
+        let path = format!("/v1/projects/main/references/{reference}");
+        assert!(request(&app, "PUT", &path, &token).await.0.is_success());
+    }
+    assert!(
+        request(&app, "PUT", "/v1/projects/other/references/A", &other)
+            .await
+            .0
+            .is_success()
+    );
+    sqlx::query(
+        "INSERT INTO chain_state(chain,next_height,holdings_height) VALUES('eip155:1',500,490)",
+    )
+    .execute(&app.db)
+    .await
+    .unwrap();
+    // B and C tie; D is empty (it was spent); E was clamped.
+    hold(&app, "main", "A", HELD, 5, "[]").await;
+    hold(
+        &app,
+        "main",
+        "B",
+        HELD,
+        30,
+        "[\"0x00000000000000000000000000000000000000b1\"]",
+    )
+    .await;
+    hold(&app, "main", "C", HELD, 30, "[]").await;
+    hold(&app, "main", "D", HELD, 0, "[]").await;
+    hold(&app, "main", "E", HELD, 7, "[\"0x00000000000000000000000000000000000000e1\",\"0x00000000000000000000000000000000000000e2\"]").await;
+    hold(&app, "other", "A", HELD, 99, "[]").await;
+    for (project, total, addresses) in [("main", "72", 4), ("other", "99", 1)] {
+        sqlx::query("INSERT INTO holding_totals(project_id,asset,chain,total,addresses) SELECT id,?,'eip155:1',?,? FROM projects WHERE project=?")
+            .bind(HELD)
+            .bind(total)
+            .bind(addresses)
+            .bind(project)
+            .execute(&app.db)
+            .await
+            .unwrap();
+    }
+
+    let (status, totals) = request(&app, "GET", "/v1/projects/main/holdings", &token).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        totals,
+        serde_json::json!({"assets":[{"chain":"eip155:1","asset":HELD,"total":"72","addresses":"4","height":"490"}]})
+    );
+
+    let base = format!("/v1/projects/main/holdings/{HELD_PATH}/addresses");
+    let (status, page) = request(&app, "GET", &format!("{base}?limit=2"), &token).await;
+    assert_eq!(status, StatusCode::OK);
+    let items = page["items"].as_array().unwrap();
+    // Ties: the higher derivation index first.
+    assert_eq!(items[0]["reference"], "C");
+    assert_eq!(items[1]["reference"], "B");
+    assert_eq!(items[1]["balance"], "30");
+    assert_eq!(items[1]["approximate"], false);
+    assert_eq!(
+        items[1]["payers"],
+        serde_json::json!(["0x00000000000000000000000000000000000000b1"])
+    );
+    assert_eq!(items[0]["index"], "2");
+    assert!(items[0]["address"].as_str().unwrap().starts_with("0x"));
+    let cursor = page["next"].as_str().unwrap().to_owned();
+    let (_, second) = request(
+        &app,
+        "GET",
+        &format!("{base}?limit=2&cursor={cursor}"),
+        &token,
+    )
+    .await;
+    let items = second["items"].as_array().unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|i| i["reference"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["E", "A"],
+        "the empty address is not listed"
+    );
+    assert_eq!(items[0]["approximate"], true);
+    assert_eq!(items[0]["payers"].as_array().unwrap().len(), 2);
+    assert_eq!(second["next"], Value::Null);
+
+    // Default page, and nothing of another project.
+    let (_, all) = request(&app, "GET", &base, &token).await;
+    assert_eq!(all["items"].as_array().unwrap().len(), 4);
+    let (_, theirs) = request(
+        &app,
+        "GET",
+        &format!("/v1/projects/other/holdings/{HELD_PATH}/addresses"),
+        &other,
+    )
+    .await;
+    assert_eq!(theirs["items"][0]["balance"], "99");
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            &format!("/v1/projects/other/holdings/{HELD_PATH}/addresses"),
+            &token
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+
+    // Bad input: a cursor of another asset or project, forged, or limits out of range.
+    let (status, error) = request(
+        &app,
+        "GET",
+        &format!("/v1/projects/main/holdings/eip155:1%2Fslip44:60/addresses?cursor={cursor}"),
+        &token,
+    )
+    .await;
+    assert_eq!(
+        (status, &error["error"]),
+        (StatusCode::BAD_REQUEST, &"invalid_cursor".into())
+    );
+    for query in ["cursor=x.y", "limit=0", "limit=1001", "limit=-1", "bogus=1"] {
+        let (status, _) = request(&app, "GET", &format!("{base}?{query}"), &token).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+    }
+    let (status, error) = request(
+        &app,
+        "GET",
+        "/v1/projects/main/holdings/not-an-asset/addresses",
+        &token,
+    )
+    .await;
+    assert_eq!(
+        (status, &error["error"]),
+        (StatusCode::BAD_REQUEST, &"invalid_asset".into())
+    );
+    // An asset nobody holds is an empty page.
+    let (status, none) = request(
+        &app,
+        "GET",
+        "/v1/projects/main/holdings/eip155:1%2Fslip44:60/addresses",
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(none, serde_json::json!({"items":[],"next":null}));
+}
+
+#[tokio::test]
+async fn balances_beyond_64_bits_sort_numerically_and_print_in_full() {
+    let app = app().await;
+    let token = seeded(&app, "main", 1).await;
+    for reference in ["small", "big", "huge"] {
+        let path = format!("/v1/projects/main/references/{reference}");
+        request(&app, "PUT", &path, &token).await;
+    }
+    let balances: [(&str, [u8; 32]); 3] = [
+        ("small", {
+            let mut b = [0u8; 32];
+            b[31] = 255;
+            b
+        }),
+        ("big", {
+            let mut b = [0u8; 32];
+            b[23] = 1; // 2^64 + 0, larger than any u64
+            b
+        }),
+        ("huge", [0xff; 32]),
+    ];
+    for (reference, balance) in balances {
+        sqlx::query("INSERT INTO holdings(mapping_id,asset,project_id,address_index,balance) SELECT id,?,project_id,address_index,? FROM receive_mappings WHERE reference=?")
+            .bind(HELD)
+            .bind(balance.as_slice())
+            .bind(reference)
+            .execute(&app.db)
+            .await
+            .unwrap();
+    }
+    let (_, page) = request(
+        &app,
+        "GET",
+        &format!("/v1/projects/main/holdings/{HELD_PATH}/addresses"),
+        &token,
+    )
+    .await;
+    let listed: Vec<(&str, &str)> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["reference"].as_str().unwrap(),
+                i["balance"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (
+                "huge",
+                "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+            ),
+            ("big", "18446744073709551616"),
+            ("small", "255"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_holdings_permission_is_required_grantable_and_requestable() {
+    use payroof::domain::access::Permission;
+    let app = app().await;
+    let owner = seeded(&app, "main", 1).await;
+    let pid: i64 = sqlx::query_scalar("SELECT id FROM projects")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    let mut tx = payroof::db::write(&app.db).await.unwrap();
+    let (_, plain) = http::auth::issue(
+        &mut tx,
+        pid,
+        "plain",
+        &[Permission::References, Permission::Access],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    for path in [
+        "/v1/projects/main/holdings".to_string(),
+        format!("/v1/projects/main/holdings/{HELD_PATH}/addresses"),
+    ] {
+        let (status, error) = request(&app, "GET", &path, &plain).await;
+        assert_eq!(
+            (status, &error["error"]),
+            (StatusCode::FORBIDDEN, &"permission_denied".into())
+        );
+        assert_eq!(
+            request(&app, "GET", &path, "").await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(request(&app, "GET", &path, &owner).await.0, StatusCode::OK);
+    }
+    // Nothing is held yet.
+    let (_, empty) = request(&app, "GET", "/v1/projects/main/holdings", &owner).await;
+    assert_eq!(empty, serde_json::json!({"assets":[]}));
+    // Granting needs the permission itself.
+    let (status, _) = json_auth_method(
+        &app,
+        "POST",
+        "/v1/projects/main/access",
+        serde_json::json!({"name":"Viewer","permissions":["holdings"]}),
+        &plain,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, viewer) = json_auth_method(
+        &app,
+        "POST",
+        "/v1/projects/main/access",
+        serde_json::json!({"name":"Viewer","permissions":["holdings"]}),
+        &owner,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(viewer["permissions"], serde_json::json!(["holdings"]));
+    let viewer = viewer["token"].as_str().unwrap();
+    assert_eq!(
+        request(&app, "GET", "/v1/projects/main/holdings", viewer)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(&app, "GET", "/v1/projects/main/paths", viewer)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    // Pairing: requested, approved only by a credential that holds it, delivered with it.
+    let (status, pair) = json_request(
+        &app,
+        "/v1/pairings",
+        serde_json::json!({"name":"wallet","permissions":["references","holdings"],"altcha":proof(&app,"pairing")}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let path = format!("/v1/pairings/{}", pair["id"].as_str().unwrap());
+    assert_eq!(
+        request(&app, "PUT", &path, &plain).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(&app, "PUT", &path, &owner).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, token) = request(
+        &app,
+        "POST",
+        &format!("{path}/token"),
+        pair["poll_secret"].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        token["permissions"],
+        serde_json::json!(["references", "holdings"])
+    );
 }

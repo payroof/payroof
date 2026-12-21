@@ -1,8 +1,10 @@
+//! Authenticated pagination cursors, bound to a project and a stream.
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
-pub fn encode(key: &[u8], project: i64, scope: &str, seq: i64) -> String {
-    let data = format!("v1:{project}:{scope}:{seq}");
+/// A tamper-proof cursor for `position` (an opaque token without secrets) of `scope` in a project.
+pub fn encode(key: &[u8], project: i64, scope: &str, position: &str) -> String {
+    let data = format!("v1:{project}:{scope}:{position}");
     let mut m = Hmac::<Sha256>::new_from_slice(key).expect("fixed HMAC key");
     m.update(data.as_bytes());
     format!(
@@ -11,8 +13,9 @@ pub fn encode(key: &[u8], project: i64, scope: &str, seq: i64) -> String {
         URL_SAFE_NO_PAD.encode(m.finalize().into_bytes())
     )
 }
-pub fn decode(key: &[u8], project: i64, scope: &str, cursor: &str) -> anyhow::Result<i64> {
-    anyhow::ensure!(cursor.len() <= 256, "invalid cursor");
+/// The position in a cursor, if it is authentic and belongs to this project and scope.
+pub fn decode(key: &[u8], project: i64, scope: &str, cursor: &str) -> anyhow::Result<String> {
+    anyhow::ensure!(cursor.len() <= 512, "invalid cursor");
     let (d, t) = cursor
         .split_once('.')
         .ok_or_else(|| anyhow::anyhow!("invalid cursor"))?;
@@ -24,20 +27,17 @@ pub fn decode(key: &[u8], project: i64, scope: &str, cursor: &str) -> anyhow::Re
         .map_err(|_| anyhow::anyhow!("invalid cursor"))?;
     let d = String::from_utf8(d)?;
     let prefix = format!("v1:{project}:{scope}:");
-    let seq: i64 = d
-        .strip_prefix(&prefix)
+    Ok(d.strip_prefix(&prefix)
         .ok_or_else(|| anyhow::anyhow!("wrong cursor stream"))?
-        .parse()?;
-    anyhow::ensure!(seq >= 0, "invalid cursor");
-    Ok(seq)
+        .to_owned())
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn bound() {
-        let c = encode(&[1; 32], 7, "all", 20);
-        assert_eq!(decode(&[1; 32], 7, "all", &c).unwrap(), 20);
+        let c = encode(&[1; 32], 7, "all", "20");
+        assert_eq!(decode(&[1; 32], 7, "all", &c).unwrap(), "20");
         assert!(decode(&[1; 32], 8, "all", &c).is_err());
         assert!(decode(&[1; 32], 7, "confirmed", &c).is_err());
     }

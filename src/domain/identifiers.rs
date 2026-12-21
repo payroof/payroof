@@ -1,3 +1,5 @@
+//! Validation of project names and references.
+/// A project name: 1-63 lowercase letters, digits and hyphens, alphanumeric at both ends.
 pub fn project(s: &str) -> bool {
     (1..=63).contains(&s.len())
         && s.bytes()
@@ -5,6 +7,7 @@ pub fn project(s: &str) -> bool {
         && s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && s.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
 }
+/// A reference: 1-128 ASCII letters, digits and `-._~`.
 pub fn reference(s: &str) -> bool {
     (1..=128).contains(&s.len())
         && s.bytes()

@@ -1,3 +1,4 @@
+//! The TOML configuration: chains, assets, limits and retention, validated when loaded.
 use serde::Deserialize;
 use std::net::SocketAddr;
 #[derive(Clone, Deserialize)]
@@ -15,6 +16,8 @@ pub struct Config {
     pub chains: Vec<Chain>,
     #[serde(default)]
     pub limits: Limits,
+    #[serde(default)]
+    pub retention: Retention,
     #[serde(default)]
     pub trusted_proxies: Vec<crate::security::trusted_proxy::Cidr>,
 }
@@ -102,6 +105,42 @@ impl Limits {
             "invalid body/concurrency/page limit"
         );
         Ok(())
+    }
+}
+/// How long history is kept. Everything else the server stores is either small and permanent
+/// (projects, references, transfers) or expires on its own (pairings, challenges, counters).
+#[derive(Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Retention {
+    /// Days a webhook delivery and the event it carries are kept. A delivery still undelivered
+    /// after this long is given up, so a receiver that stays down cannot grow the queue forever.
+    pub delivery_days: i64,
+    /// Days a revoked access credential is kept before it is deleted.
+    pub revoked_access_days: i64,
+}
+impl Default for Retention {
+    fn default() -> Self {
+        Self {
+            delivery_days: 14,
+            revoked_access_days: 30,
+        }
+    }
+}
+impl Retention {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            [self.delivery_days, self.revoked_access_days]
+                .iter()
+                .all(|days| (1..=3650).contains(days)),
+            "invalid retention period"
+        );
+        Ok(())
+    }
+    pub fn delivery_seconds(&self) -> i64 {
+        self.delivery_days * 86_400
+    }
+    pub fn revoked_access_seconds(&self) -> i64 {
+        self.revoked_access_days * 86_400
     }
 }
 #[derive(Clone, Deserialize)]
@@ -216,6 +255,7 @@ impl Config {
             check_origin(origin, c.development)?;
         }
         c.limits.validate()?;
+        c.retention.validate()?;
         anyhow::ensure!(!c.chains.is_empty(), "configure at least one chain");
         let mut chains = std::collections::BTreeSet::new();
         for chain in &c.chains {
@@ -432,6 +472,19 @@ mod tests {
         assert!(l.validate().is_err());
         assert!(toml::from_str::<Limits>("unknown=1").is_err());
         assert!(toml::from_str::<Limits>("pairing_body='huge'").is_err());
+    }
+    #[test]
+    fn retention_is_typed_and_bounded() {
+        assert!(Retention::default().validate().is_ok());
+        for bad in [
+            "delivery_days=0",
+            "revoked_access_days=3651",
+            "delivery_days=-1",
+        ] {
+            let retention: Retention = toml::from_str(bad).unwrap();
+            assert!(retention.validate().is_err(), "{bad}");
+        }
+        assert!(toml::from_str::<Retention>("unknown=1").is_err());
     }
     #[test]
     fn asset_kind_and_contract_must_match_canonical_identity() {

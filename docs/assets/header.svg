@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="300" viewBox="0 0 900 300" role="img" aria-labelledby="t d">
+  <title id="t">Payroof: order, unique address, chain scan, signed webhook</title>
+  <desc id="d">An order gets its own payment address, the chain is scanned for the payment, and a signed webhook tells your app. No spending key is ever shared.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1220"/>
+      <stop offset="1" stop-color="#16233b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#34d399"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#64748b"/>
+    </marker>
+    <style>
+      text { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <rect width="900" height="300" rx="18" fill="url(#bg)"/>
+  <rect x="0.5" y="0.5" width="899" height="299" rx="17.5" fill="none" stroke="#334155"/>
+
+  <text x="40" y="58" fill="#f8fafc" font-size="32" font-weight="700" letter-spacing="0.5">Payroof</text>
+  <text x="40" y="84" fill="#94a3b8" font-size="15">Watch-only payment references for EVM chains. One address per order, no spending key.</text>
+  <rect x="40" y="94" width="96" height="3" rx="1.5" fill="url(#accent)"/>
+
+  <!-- connectors, with marching dashes -->
+  <g stroke="#64748b" stroke-width="2" fill="none" stroke-dasharray="6 6" marker-end="url(#arrow)">
+    <path d="M200 185 H244">
+      <animate attributeName="stroke-dashoffset" values="12;0" dur="0.8s" repeatCount="indefinite"/>
+    </path>
+    <path d="M420 185 H464">
+      <animate attributeName="stroke-dashoffset" values="12;0" dur="0.8s" repeatCount="indefinite"/>
+    </path>
+    <path d="M640 185 H684">
+      <animate attributeName="stroke-dashoffset" values="12;0" dur="0.8s" repeatCount="indefinite"/>
+    </path>
+  </g>
+
+  <!-- step 1: order -->
+  <g>
+    <rect x="40" y="130" width="160" height="110" rx="12" fill="#0f172a" stroke="#38bdf8" stroke-width="2">
+      <animate attributeName="stroke-opacity" values="0.35;1;0.35;0.35" keyTimes="0;0.08;0.28;1" dur="8s" begin="-0.4s" repeatCount="indefinite"/>
+    </rect>
+    <text x="60" y="160" fill="#38bdf8" font-size="13" font-weight="700">1 · ORDER</text>
+    <text x="60" y="188" fill="#e2e8f0" font-size="17" font-weight="600">Your app</text>
+    <text x="60" y="212" fill="#94a3b8" font-size="13" class="mono">ORDER-42</text>
+  </g>
+
+  <!-- step 2: unique address -->
+  <g>
+    <rect x="260" y="130" width="160" height="110" rx="12" fill="#0f172a" stroke="#38bdf8" stroke-width="2">
+      <animate attributeName="stroke-opacity" values="0.35;1;0.35;0.35" keyTimes="0;0.08;0.28;1" dur="8s" begin="1.6s" repeatCount="indefinite"/>
+    </rect>
+    <text x="280" y="160" fill="#38bdf8" font-size="13" font-weight="700">2 · ADDRESS</text>
+    <text x="280" y="188" fill="#e2e8f0" font-size="17" font-weight="600">Unique per order</text>
+    <text x="280" y="212" fill="#94a3b8" font-size="13" class="mono">0x7a3f…c91e</text>
+  </g>
+
+  <!-- step 3: chain scan -->
+  <g>
+    <rect x="480" y="130" width="160" height="110" rx="12" fill="#0f172a" stroke="#34d399" stroke-width="2">
+      <animate attributeName="stroke-opacity" values="0.35;1;0.35;0.35" keyTimes="0;0.08;0.28;1" dur="8s" begin="3.6s" repeatCount="indefinite"/>
+    </rect>
+    <text x="500" y="160" fill="#34d399" font-size="13" font-weight="700">3 · CHAIN SCAN</text>
+    <text x="500" y="188" fill="#e2e8f0" font-size="17" font-weight="600">Block by block</text>
+    <!-- blocks arriving; the paid one lights up -->
+    <g>
+      <rect x="500" y="200" width="26" height="22" rx="4" fill="#1e293b" stroke="#475569"/>
+      <rect x="532" y="200" width="26" height="22" rx="4" fill="#1e293b" stroke="#475569"/>
+      <rect x="564" y="200" width="26" height="22" rx="4" fill="#1e293b" stroke="#34d399">
+        <animate attributeName="fill" values="#1e293b;#34d399;#34d399;#1e293b;#1e293b" keyTimes="0;0.5;0.62;0.8;1" dur="8s" begin="3.6s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="596" y="200" width="26" height="22" rx="4" fill="#1e293b" stroke="#475569" stroke-dasharray="3 3"/>
+    </g>
+  </g>
+
+  <!-- step 4: signed webhook -->
+  <g>
+    <rect x="700" y="130" width="160" height="110" rx="12" fill="#0f172a" stroke="#34d399" stroke-width="2">
+      <animate attributeName="stroke-opacity" values="0.35;1;0.35;0.35" keyTimes="0;0.08;0.28;1" dur="8s" begin="5.6s" repeatCount="indefinite"/>
+    </rect>
+    <text x="720" y="160" fill="#34d399" font-size="13" font-weight="700">4 · WEBHOOK</text>
+    <text x="720" y="188" fill="#e2e8f0" font-size="17" font-weight="600">Signed, retried</text>
+    <text x="720" y="212" fill="#94a3b8" font-size="13" class="mono">seen · confirmed</text>
+  </g>
+
+  <!-- the payment travelling through the flow -->
+  <path d="M120 112 H780" stroke="#334155" stroke-width="2" stroke-dasharray="2 8" fill="none"/>
+  <circle r="7" fill="url(#accent)" cy="0">
+    <animateMotion path="M120 112 H780" dur="8s" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="linear"/>
+    <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.04;0.96;1" dur="8s" repeatCount="indefinite"/>
+  </circle>
+
+  <text x="450" y="278" fill="#64748b" font-size="12" text-anchor="middle">Public keys only · payments are watched, never spent · reorg-aware · HMAC-signed webhooks</text>
+</svg>

@@ -1,3 +1,4 @@
+//! The message a recovery signature covers.
 /// What a recovery signature covers: the server origin and the one-time challenge. The
 /// challenge was issued for exactly one project (the recovery key's), so the project is
 /// bound through it and never chosen by the signer.

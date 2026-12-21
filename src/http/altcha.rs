@@ -1,6 +1,12 @@
+//! ALTCHA proof of work that guards the unauthenticated endpoints.
 use super::error::{Error, Result};
 use crate::{App, security::secret::hash, time::now};
 use altcha::{CreateChallengeOptions, Payload, VerifySolutionOptions};
+use axum::{
+    Json,
+    extract::{Query, State},
+};
+use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 /// PBKDF2-SHA-256 iterations per attempt. A server verifies with one derivation.
@@ -13,7 +19,7 @@ const COUNTER: std::ops::RangeInclusive<u32> = 1500..=2100;
 /// Bytes of the derived key the client must match: a wrong counter matches by
 /// chance once in 2^32 attempts.
 const PREFIX_BYTES: usize = 4;
-pub fn challenge(secret: &str, purpose: &str) -> anyhow::Result<altcha::Challenge> {
+fn create(secret: &str, purpose: &str) -> anyhow::Result<altcha::Challenge> {
     let mut random = [0u8; 4];
     getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("random source unavailable"))?;
     let span = COUNTER.end() - COUNTER.start() + 1;
@@ -28,6 +34,7 @@ pub fn challenge(secret: &str, purpose: &str) -> anyhow::Result<altcha::Challeng
         ..Default::default()
     })?)
 }
+/// Verifies a proof of work for `purpose` and records it so it cannot be replayed.
 pub async fn consume(app: &App, payload: &Payload, purpose: &str) -> Result<()> {
     let p = &payload.challenge.parameters;
     // Bound expensive verification before evaluating attacker supplied KDF inputs.
@@ -74,4 +81,23 @@ pub async fn consume(app: &App, payload: &Payload, purpose: &str) -> Result<()> 
         return Err(Error::conflict("altcha_replayed"));
     }
     Ok(())
+}
+
+/// Query of the challenge endpoint.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Purpose {
+    purpose: String,
+}
+/// What a proof of work may be spent on.
+const PURPOSES: [&str; 3] = ["project", "pairing", "recovery"];
+/// `GET /v1/altcha?purpose=...`: a fresh challenge bound to one purpose.
+pub async fn challenge(
+    State(app): State<App>,
+    Query(q): Query<Purpose>,
+) -> Result<Json<::altcha::Challenge>> {
+    if !PURPOSES.contains(&q.purpose.as_str()) {
+        return Err(Error::bad("invalid_purpose"));
+    }
+    Ok(Json(create(&app.altcha_key, &q.purpose)?))
 }

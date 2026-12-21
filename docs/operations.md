@@ -23,6 +23,8 @@ mounted at `/etc/payroof/payroof.toml`.
   with a heartbeat younger than 90 seconds. Workers write heartbeats about every 20
   seconds (immediately when health changes), not on every poll.
 - The binary's `healthcheck [URL]` command probes readiness; the image uses it.
+- A receiver that is down does not make Payroof unready; its deliveries wait in the queue (and
+  are given up after 20 attempts or `delivery_days`).
 - `SIGTERM` turns readiness off, drains HTTP requests, then stops the workers.
 - The schema is applied at startup from [`migrations/`](../migrations).
 
@@ -41,9 +43,23 @@ Catch-up: a chain that is far behind fetches up to 100 blocks per step with up t
 so the backlog shrinks at tens of blocks per second on remote endpoints. Rate limits make the
 scanner slow itself down (visible as `RPC endpoint cooling down` warnings); if they persist,
 add endpoints or lower `max_concurrency`. Every block is still chained by `parentHash` and
-committed in order, and reorgs are handled exactly as at the head. The SQLite database runs in WAL mode with `synchronous=NORMAL`; after a
-power loss the newest commits may be lost, in which case the scanner re-observes those
-blocks (webhooks are at-least-once).
+committed in order, and reorgs are handled exactly as at the head.
+
+## Database
+
+The SQLite database runs in WAL mode with `synchronous=NORMAL`; after a power loss the newest
+commits may be lost, in which case the scanner re-observes those blocks (webhooks are
+at-least-once). The pool has 6 connections with an 8 MiB page cache each, memory-mapped reads
+up to 256 MiB, a WAL truncated to 64 MiB, incremental auto-vacuum and hourly `PRAGMA optimize`.
+Expired and old rows are deleted automatically (see [Retention](configuration.md#retention)),
+and freed pages are returned to the file, so the database follows the live data. The schema is
+one migration, `migrations/0001_initial.sql`; a database created by an older release (0.5.x) is
+not migrated and must be recreated.
+
+Measured on the schema with random-looking data: a million references take about 170 MB
+(about 170 bytes each, indexes included) and a million transfers about 770 MB, so a million
+unpaid references cost far less than the transfers they will eventually produce. Queued
+deliveries are bounded by the retention window.
 
 ## Backups
 

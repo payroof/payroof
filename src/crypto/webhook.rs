@@ -1,7 +1,9 @@
+//! Webhook secrets and the HMAC signature of a delivery.
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
+/// The 32 key bytes of a `whsec_` secret.
 pub fn decode_webhook_secret(s: &str) -> anyhow::Result<[u8; 32]> {
     let raw = s
         .strip_prefix("whsec_")
@@ -11,6 +13,7 @@ pub fn decode_webhook_secret(s: &str) -> anyhow::Result<[u8; 32]> {
     Ok(b.try_into().unwrap())
 }
 
+/// `v1=` and the hex HMAC-SHA256 over the timestamp, a dot and the body.
 pub fn sign_webhook(secret: &[u8], timestamp: i64, body: &[u8]) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC key");
     mac.update(timestamp.to_string().as_bytes());
@@ -19,6 +22,7 @@ pub fn sign_webhook(secret: &[u8], timestamp: i64, body: &[u8]) -> String {
     format!("v1={}", hex::encode(mac.finalize().into_bytes()))
 }
 
+/// Checks a delivery's signature in constant time and rejects timestamps more than 300 s from `now`.
 pub fn verify_webhook(
     secret: &[u8],
     timestamp: i64,

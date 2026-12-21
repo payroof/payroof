@@ -1,3 +1,4 @@
+//! Pairing: an app asks, a wallet approves, the app retrieves a delegated credential once.
 use super::{
     CheckedJson, auth,
     error::{Error, Result},
@@ -17,6 +18,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
+/// Body of pairing creation.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Create {
@@ -24,6 +26,7 @@ pub struct Create {
     permissions: Vec<Permission>,
     altcha: altcha::Payload,
 }
+/// `POST /v1/pairings`: an app asks for a credential; returns the id and the poll secret.
 pub async fn create(
     State(app): State<App>,
     CheckedJson(b): CheckedJson<Create>,
@@ -32,8 +35,11 @@ pub async fn create(
     auth::valid_name(&b.name)?;
     super::altcha::consume(&app, &b.altcha, "pairing").await?;
     let mut tx = crate::db::write(&app.db).await?;
+    // INDEXED BY: only the live pairings (at most the capacity) may be read, never the expired
+    // rows that wait for retention, whatever the planner's statistics say.
     let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pairings WHERE expires_at>? AND status IN ('pending','approved')",
+        "SELECT COUNT(*) FROM pairings INDEXED BY pairing_expiry
+         WHERE expires_at>? AND status IN ('pending','approved')",
     )
     .bind(now())
     .fetch_one(&mut *tx)
@@ -62,6 +68,7 @@ pub async fn create(
         ),
     ))
 }
+/// `GET /v1/pairings/{id}`: what is being asked, for the wallet to show before approving.
 pub async fn get(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
     let r =
         sqlx::query("SELECT name,permissions_json,status,expires_at FROM pairings WHERE id_hash=?")
@@ -77,6 +84,7 @@ pub async fn get(State(app): State<App>, Path(id): Path<String>) -> Result<Json<
         json!({"id":id,"name":r.get::<String,_>("name"),"permissions":permissions,"status":r.get::<String,_>("status"),"expires_at":rfc(r.get("expires_at"))}),
     ))
 }
+/// `PUT /v1/pairings/{id}`: a credential with `access` approves, never delegating more than it holds.
 pub async fn approve(
     State(app): State<App>,
     Path(id): Path<String>,
@@ -122,6 +130,7 @@ pub async fn approve(
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
+/// `POST /v1/pairings/{id}/token`: the requester polls with its poll secret and gets the credential once.
 pub async fn token(
     State(app): State<App>,
     Path(id): Path<String>,
@@ -175,6 +184,7 @@ pub async fn token(
                 return Err(Error::conflict("pairing_approver_revoked"));
             }
             let p = auth::stored_permissions(r.get("permissions_json"))?;
+            auth::ensure_room(&mut tx, pid).await?;
             let (_, token) = auth::issue(&mut tx, pid, r.get("name"), &p).await?;
             let project: String = sqlx::query_scalar("SELECT project FROM projects WHERE id=?")
                 .bind(pid)

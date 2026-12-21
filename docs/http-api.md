@@ -18,6 +18,8 @@ Every route, request and response of the Payroof API. For running it, see the
 | PUT | `/v1/projects/{project}/references/{reference}` | P, `references` | 201 new / 200 existing |
 | GET | `/v1/projects/{project}/references/{reference}/transfers` | P, `references` | 200 |
 | GET | `/v1/projects/{project}/paths` | P, `paths` | 200, plain text |
+| GET | `/v1/projects/{project}/holdings` | P, `holdings` | 200 |
+| GET | `/v1/projects/{project}/holdings/{asset}/addresses` | P, `holdings` | 200 |
 | GET | `/v1/projects/{project}/access` | P, `access` | 200 |
 | POST | `/v1/projects/{project}/access` | P, `access` | 201 |
 | DELETE | `/v1/projects/{project}/access/{id}` | P, `access` | 204 |
@@ -31,8 +33,8 @@ Every route, request and response of the Payroof API. For running it, see the
 | POST | `/v1/recovery` | ALTCHA `recovery` | 200 |
 | PUT | `/v1/recovery/{id}` | Ed25519 signature | 200 |
 
-Exactly four immutable permissions exist: `references`, `paths`, `webhooks`,
-`access`. Initial and recovered credentials have all four. Delegated credentials
+Exactly five immutable permissions exist: `references`, `paths`, `webhooks`,
+`access`, `holdings`. Initial and recovered credentials have all five. Delegated credentials
 are issued through Pairing.
 
 JSON bodies require `Content-Type: application/json`. Unknown request fields are
@@ -73,7 +75,7 @@ purpose-bound and durably single-use. Optional ALTCHA fields must be preserved.
 {"project":"my-store","recovery_key":{"algorithm":"ed25519","public_key":"<32-byte key>"},"watch_roots":[{"family":"eip155","path":"m/44'/60'/0'/1","key":{"algorithm":"bip32-secp256k1","public_key":"<33-byte compressed SEC1 key>","chain_code":"<32 bytes>"}}],"altcha":{"challenge":{"parameters":{},"signature":"..."},"solution":{"counter":42,"derivedKey":"..."}}}
 ```
 
-→ `{"project":"my-store","token":"prf_...","permissions":["references","paths","webhooks","access"]}`
+→ `{"project":"my-store","token":"prf_...","permissions":["references","paths","webhooks","access","holdings"]}`
 
 Currently exactly one `eip155` root is supported, shared across configured EVM
 chains. Its path must be `m/44'/60'/<canonical slot>'/1`, with slot below 2³¹: payment
@@ -116,13 +118,14 @@ a reference returns the same address. Internal indexes are never exposed here.
 
 `GET /v1/projects/my-store/references/ORDER-42/transfers` lists what the reference's
 address received, so an order can be reconciled without relying on webhooks (which
-stop after 20 attempts). It needs the same `references` permission as allocation:
+are given up after 20 failed attempts or 14 days). It needs the same `references` permission as allocation:
 
 ```json
-{"project":"my-store","reference":"ORDER-42","address":"0x...","transfers":[{"transfer":"tr_...","chain":"eip155:1","asset":"eip155:1/slip44:60","address":"0x...","transaction":"0x...","amount":"1000000000000000000","state":"confirmed","block":{"height":"12345","hash":"0x..."}}]}
+{"project":"my-store","reference":"ORDER-42","address":"0x...","transfers":[{"transfer":"tr_...","chain":"eip155:1","asset":"eip155:1/slip44:60","address":"0x...","from":"0x...","transaction":"0x...","amount":"1000000000000000000","state":"confirmed","block":{"height":"12345","hash":"0x..."}}]}
 ```
 
-Each transfer has the webhook payload's fields, plus `state`: `seen`, `confirmed` or
+Each transfer has the webhook payload's fields (`from` is the payer: the transaction's
+sender for a native transfer, the `Transfer` log's `from` for a token), plus `state`: `seen`, `confirmed` or
 `orphaned`. Orphaned transfers (their block left the canonical chain) are included so a
 client can retract them; a transfer that is observed again returns to `seen`. Transfers
 are ordered by block height, then `transfer`, and at most 1000 are returned (a reference
@@ -148,15 +151,60 @@ pages. Preserve the cursor for the next request. It is authenticated and bound
 to Project and scope. `all` enumerates allocations. `confirmed` enumerates paths
 that have received confirmed transfers. Entries may have index gaps.
 
+### Holdings
+
+What the watched addresses hold, so a wallet with millions of payment addresses can show one
+balance per asset and find the addresses that hold funds without asking a node about each.
+Payroof is an **index, not the source of truth**: a wallet must re-verify on-chain every
+address it signs for. Only **confirmed** movements (at the chain's confirmation depth) change
+holdings, so a reorg never touches them. Both routes need the `holdings` permission and count
+against the general read rate limit.
+
+`GET /v1/projects/my-store/holdings` returns one entry per asset, read from an aggregate the
+scanner maintains (the cost is the number of assets, never the number of addresses):
+
+```json
+{"assets":[{"chain":"eip155:1","asset":"eip155:1/erc20:0x...","total":"123450000","addresses":"1532","height":"21000000"}]}
+```
+
+`total` is the sum of the balances and `addresses` the number holding more than zero, both as
+decimal strings. `height` is the highest block of the chain whose movements are included. Assets
+nobody holds are omitted.
+
+`GET /v1/projects/my-store/holdings/{asset}/addresses?limit=200&cursor=<opaque>` lists the addresses
+with a positive balance of one asset, largest first (equal balances: higher derivation index
+first), through an index. `{asset}` is the CAIP-19 id with its `/` percent-encoded
+(`eip155:1%2Ferc20:0x...`); a malformed one is `400 invalid_asset`, an asset nobody holds an empty page.
+`limit` is 1-1000 (default 200, else `400 invalid_page`). `cursor` is the previous `next`:
+authenticated and bound to the Project and asset (`400 invalid_cursor` otherwise).
+
+```json
+{"items":[{"address":"0x...","index":"17","reference":"ORDER-42","balance":"25000000","approximate":false,"payers":["0x..."]}],"next":"<opaque>"}
+```
+
+- `index` is the derivation index of the address (`<path>/17`); the wallet derives its key from it.
+- `balance` is an exact integer in the asset's smallest unit. Outgoing movements are included:
+  token `Transfer`s out of the address, and native transactions it sent (value plus gas fee,
+  including an OP-stack L1 fee; a reverted transaction costs only its fee). Spending that
+  exceeds what Payroof saw arrive (funds that predate scanning, or internal transfers
+  Payroof cannot see) clamps the balance to zero and sets `"approximate": true`, which stays;
+  the balance may then be lower than the truth.
+- `payers` are the distinct `from` addresses of confirmed incoming transfers of this asset, most
+  recent first, at most 8, for screening.
+- `next` is `null` on the last page.
+
 ### Access
 
 `GET /v1/projects/my-store/access` lists the live credentials, ordered by creation:
 
 ```json
-{"access":[{"id":"acc_...","name":"First wallet","permissions":["references","paths","webhooks","access"],"created_at":"2026-10-08T00:00:00Z"}]}
+{"access":[{"id":"acc_...","name":"First wallet","permissions":["references","paths","webhooks","access","holdings"],"created_at":"2026-10-08T00:00:00Z"}]}
 ```
 
-Revoked credentials are not listed and bearer secrets are never included.
+Revoked credentials are not listed and bearer secrets are never included (they are deleted
+30 days after revocation). A Project holds at most 100 live credentials; creating or delegating (pairing) more is
+409 `access_limit` until one is revoked. Recovery is exempt, so the owner can always get back
+in to revoke.
 `DELETE /v1/projects/my-store/access/acc_...` permanently revokes that credential
 (204, idempotent). Unknown IDs and IDs of other Projects return 404. Both routes
 require `access`.
@@ -195,7 +243,7 @@ Requester POST url/token (S) → pending, or retrieve exactly one requested toke
 
 Names follow the same rules as access credential names (1–100 bytes, no control
 characters or surrounding whitespace). Permissions must be a nonempty, duplicate-free subset
-of the four permissions. Treat the name as **untrusted text**, not an identity.
+of the five permissions. Treat the name as **untrusted text**, not an identity.
 Viewing the URL does not approve or retrieve anything. `GET` returns:
 
 ```json
@@ -245,7 +293,7 @@ payroof-recovery-v2\n<origin>\n<id>\n<challenge>\n
 {"signature":"<64-byte Ed25519 signature>","name":"Recovered wallet"}
 ```
 
-→ `{"project":"my-store","token":"prf_...","permissions":["references","paths","webhooks","access"]}`
+→ `{"project":"my-store","token":"prf_...","permissions":["references","paths","webhooks","access","holdings"]}`
 
 Project and public key are loaded from the challenge, never selected at completion;
 the Project's name is returned only here, after the signature proves the key.
@@ -278,23 +326,33 @@ Delivery is POST JSON with `Payroof-Id`, `Payroof-Timestamp` (Unix seconds), and
 `Payroof-Signature: v1=<hex HMAC-SHA256>`:
 
 ```json
-{"id":"evt_...","event":"confirmed","transfer":"...","project":"my-store","reference":"ORDER-42","chain":"eip155:1","asset":"eip155:1/slip44:60","address":"0x...","transaction":"0x...","amount":"1000000000000000000","block":{"height":"12345","hash":"0x..."}}
+{"id":"evt_...","event":"confirmed","transfer":"...","project":"my-store","reference":"ORDER-42","chain":"eip155:1","asset":"eip155:1/slip44:60","address":"0x...","from":"0x...","transaction":"0x...","amount":"1000000000000000000","block":{"height":"12345","hash":"0x..."}}
 ```
 
-`event` is `seen`, `confirmed` or `orphaned`. `transfer` identifies the transfer across its events. Amount is an integer in asset base units. Height is a decimal string. Decode the
+`event` is `seen`, `confirmed` or `orphaned`. `transfer` identifies the transfer across its events. `address` is the receiving address and `from` the payer (for a token, the first indexed topic of the `Transfer` log, which is the token holder the tokens were taken from; for a native transfer, the transaction's `from`, the account that signed it). Screen `from` with your own policy: Payroof does not judge it. Amount is an integer in asset base units. Height is a decimal string. Decode the
 base64url suffix of `whsec_` to 32 bytes and authenticate
 `ASCII(timestamp) || "." || raw HTTP body`. Verify in constant time **before**
 parsing, reject timestamps beyond ±300 seconds, and deduplicate `Payroof-Id`.
 Events are emitted exactly when a transfer changes state: `seen` when it is first
 observed or observed again after a reorg, `confirmed` when it reaches the chain's
 confirmations, and `orphaned` when a reorg removes its block. A transfer can therefore
-be seen, orphaned and seen again. A webhook receives `orphaned` for a transfer if and
-only if it was actually delivered (answered 2xx) that transfer's latest `seen`: a
-webhook subscribed to `seen` gets `orphaned` with it, one subscribed only to `confirmed`
-never does (it never received a `seen` to retract), and an undelivered `seen` is dropped
-instead. A confirmed transfer is never orphaned. Delivery retries with bounded exponential backoff/jitter, up to 20 attempts.
-Webhooks are delivered independently: each one receives its events in order, and a
-slow or failing receiver delays only its own events.
+be seen, orphaned and seen again. A webhook receives `orphaned` for a transfer for every
+`seen` it was, or is still due to be, sent (delivered or pending, not given up) that has no
+`orphaned` after it: a webhook subscribed to `seen` gets `orphaned` with it, one subscribed
+only to `confirmed` never does (it never received a `seen` to retract). A `seen` that is
+still waiting for a retry is not dropped: the receiver gets the `seen` and then its
+`orphaned`, in that order. A confirmed transfer is never orphaned.
+
+**Ordering and retries.** A webhook's events are delivered strictly in the order they were
+produced, one at a time: an event is attempted only after every earlier event of that
+webhook was delivered (answered 2xx) or given up, so for one transfer `seen`, `orphaned`,
+`seen`, `confirmed` always arrive in that order. A failed attempt (non-2xx, timeout,
+connection error) backs the whole webhook off, exponentially from 10 s up to about 48 min
+(with jitter), and the same event is retried first. After 20 failed attempts, or when it is
+still undelivered 14 days after it was queued (`retention.delivery_days`), the event is
+given up and no longer holds back the ones behind it; use the transfers listing to
+reconcile. Webhooks are independent: a slow or failing receiver delays only its own events,
+and the work done per second is bounded however many events are queued.
 Receivers should promptly return 2xx. Events are not an exactly-once settlement
 guarantee. Reorgs and downstream business policy still matter.
 
@@ -308,13 +366,13 @@ Errors are JSON, including unmatched routes and method failures:
 
 | HTTP | Public codes |
 |---|---|
-| 400 | `invalid_json`, `invalid_request`, `invalid_purpose`, `invalid_altcha`, `invalid_project`, `invalid_recovery_key`, `unsupported_family`, `invalid_watch_root`, `invalid_reference`, `invalid_permissions`, `invalid_name`, `invalid_page`, `invalid_cursor`, `invalid_events`, `invalid_webhook_url`, `unexpected_body` |
+| 400 | `invalid_json`, `invalid_request`, `invalid_purpose`, `invalid_altcha`, `invalid_project`, `invalid_recovery_key`, `unsupported_family`, `invalid_watch_root`, `invalid_reference`, `invalid_permissions`, `invalid_name`, `invalid_page`, `invalid_cursor`, `invalid_asset`, `invalid_events`, `invalid_webhook_url`, `unexpected_body` |
 | 401 | `unauthorized`, `invalid_signature` |
 | 403 | `forbidden` (wrong Project), `permission_denied` |
 | 404 | `not_found` |
 | 405 | `invalid_request` (method not allowed) |
 | 408 | `request_timeout` |
-| 409 | `conflict`, `project_exists`, `watch_root_in_use`, `altcha_replayed`, `derivation_exhausted`, `pairing_unavailable`, `pairing_approver_revoked`, `webhook_limit` |
+| 409 | `conflict`, `project_exists`, `watch_root_in_use`, `altcha_replayed`, `derivation_exhausted`, `pairing_unavailable`, `pairing_approver_revoked`, `webhook_limit`, `access_limit` |
 | 410 | `pairing_expired`, `pairing_consumed`, `recovery_challenge_expired`, `recovery_consumed` |
 | 413 | `body_too_large` |
 | 429 | `rate_limited`, `slow_down` (with `Retry-After: 5`) |
@@ -334,6 +392,8 @@ or stack traces. Request IDs support log correlation.
 * Only configured native/ERC20 assets are scanned. Worker state and observed transfers
   are durable in SQLite. Canonical block checks handle reorgs.
 * Public proof-of-work, durable replay protection, bounded bodies/concurrency,
-  rate/capacity limits, and 15-second HTTP request deadlines are enforced.
+  rate/capacity limits, and 15-second HTTP request deadlines are enforced. Rate-limit
+  counters are kept per client or credential and per route class, never per request path
+  or method text, so a client cannot mint counters.
 * Only explicitly configured trusted proxy CIDRs can supply client IP forwarding.
   Do not log Authorization/poll secrets or expose untrusted names as HTML.

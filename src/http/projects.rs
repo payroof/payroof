@@ -1,3 +1,4 @@
+//! Projects: creation from a watch root and recovery key, and the project view.
 use super::{
     CheckedJson, auth,
     error::{Error, Result},
@@ -16,6 +17,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
+/// An Ed25519 recovery public key as sent by clients.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecoveryKey {
@@ -41,6 +43,7 @@ pub(super) fn stored_root(json: &str) -> Result<WatchRoot> {
     root.validate().map_err(|_| Error::corrupt())?;
     Ok(root)
 }
+/// Body of project creation.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Create {
@@ -49,6 +52,7 @@ pub struct Create {
     watch_roots: Vec<WatchRoot>,
     altcha: altcha::Payload,
 }
+/// `POST /v1/projects`: registers a project and issues its first credential.
 pub async fn create(
     State(app): State<App>,
     CheckedJson(b): CheckedJson<Create>,
@@ -111,6 +115,7 @@ pub async fn create(
         Json(json!({"project":b.project,"token":token,"permissions":ALL})),
     ))
 }
+/// `GET /v1/projects/{project}`: the watch root fingerprint and the configured chains and assets.
 pub async fn view(
     State(app): State<App>,
     axum::extract::Path(p): axum::extract::Path<String>,

@@ -3,7 +3,7 @@
 #   docker compose up -d        # pulls the release image, or builds it with --build
 services:
   payroof:
-    image: ghcr.io/payroof/payroof:0.5.0
+    image: ghcr.io/payroof/payroof:0.6.0
     build: .
     restart: unless-stopped
     read_only: true

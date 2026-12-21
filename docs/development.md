@@ -22,4 +22,6 @@ docker build -t payroof:dev .
 ```
 
 Tests cover the protocol, tenant isolation, replay, concurrent allocation, access
-revocation, limits, readiness, configured assets and reorgs.
+revocation, limits, readiness, configured assets, reorgs, webhook ordering and fairness,
+retention (`tests/maintenance.rs`) and the query plans of every hot query
+(`tests/query_plans.rs`, which fails when an index stops being used).

@@ -1,5 +1,7 @@
+//! The client address behind configured reverse proxies.
 use serde::{Deserialize, Deserializer};
 use std::{net::IpAddr, str::FromStr};
+/// An IP network, as `address/prefix`.
 #[derive(Clone, Debug)]
 pub struct Cidr {
     ip: IpAddr,

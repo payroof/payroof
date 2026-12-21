@@ -20,6 +20,7 @@ the assets listed**; nothing can be added at runtime.
 | `[[chains]]` | `id` (`eip155:<n>`), `name` (display, 1-40 chars), `rpc` (a URL or a list of URLs, see [RPC endpoints](#rpc-endpoints)), `confirmations`, optional `poll_interval_ms`, optional `max_concurrency`, optional `start_height` (default: the head at first run) |
 | `[[chains.assets]]` | `id` (`eip155:<n>/slip44:<coin>` or `eip155:<n>/erc20:<contract>`), `kind`, `symbol`, `decimals` |
 | `[limits]` | Rate, body, concurrency and capacity limits; omitted keys keep the defaults below |
+| `[retention]` | How long delivery history and revoked credentials are kept; see [Retention](#retention) |
 
 ## RPC endpoints
 
@@ -77,6 +78,22 @@ Defaults (all validated at startup; a zero, negative or excessive value is rejec
 | `pairing_capacity` | 10000 | Live pairing requests |
 | `path_page` | 1000 | Maximum `limit` for the paths listing (1-1000) |
 | `rate_limit_entries` | 100000 | Rate-limit counters kept at once |
+
+## Retention
+
+A maintenance worker runs once a minute and deletes in small batches (at most 1,000 rows per
+statement, each walking an index), so the database stays bounded however long the service
+runs and pruning never holds the writer for long.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `delivery_days` | 14 | Delivered and given-up webhook deliveries and their events are deleted this many days after they were queued. A delivery still undelivered after this long is given up (so a receiver that stays down cannot grow the queue forever) and deleted on the next run. |
+| `revoked_access_days` | 30 | Revoked access credentials are deleted this many days after revocation. |
+
+Always pruned, not configurable: expired pairings and recovery challenges (a day after they
+expire), proof-of-work replay records and rate-limit counters (minutes after they expire), and
+block hashes older than the newest 1,024 per chain. Projects, references and transfers are
+permanent.
 
 ## Environment
 

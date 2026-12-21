@@ -16,6 +16,8 @@ const NATIVE: &str = "eip155:31337/slip44:60";
 const TOKEN: &str = "0x1111111111111111111111111111111111111111";
 const OTHER_TOKEN: &str = "0x2222222222222222222222222222222222222222";
 const ADDRESS: &str = "0x3333333333333333333333333333333333333333";
+const PAYER: &str = "0x00000000000000000000000000000000000000aa";
+const ZERO_ADDRESS: &str = "0x0000000000000000000000000000000000000000";
 const TOPIC: &str = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 // Larger than both u64 and JavaScript's exact integer range.
 const AMOUNT_HEX: &str = "0x10000000000000001";
@@ -30,7 +32,7 @@ fn block(n: u64, hash_id: u64, parent: u64, transactions: Vec<Value>) -> Value {
     json!({"number":format!("0x{n:x}"),"hash":hash(hash_id),"parentHash":hash(parent),"transactions":transactions})
 }
 fn native(tx: u64) -> Value {
-    json!({"hash":hash(tx),"from":"0x00000000000000000000000000000000000000aa","to":ADDRESS,"value":AMOUNT_HEX})
+    json!({"hash":hash(tx),"from":PAYER,"to":ADDRESS,"value":AMOUNT_HEX})
 }
 fn log(tx: u64, block_id: u64, contract: &str) -> Value {
     json!({"address":contract,"blockHash":hash(block_id),"transactionHash":hash(tx),"logIndex":"0x0","removed":false,"topics":[TOPIC,hash(0),format!("0x{}{}", "0".repeat(24), &ADDRESS[2..])],"data":format!("0x{:0>64}",&AMOUNT_HEX[2..])})
@@ -194,7 +196,7 @@ async fn seed(app: &App) {
     .execute(&app.db)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO receive_mappings(id,project_id,reference,address_index,address,allocated_sequence,created_at) VALUES(1,1,'order',0,?,1,0)").bind(ADDRESS).execute(&app.db).await.unwrap();
+    sqlx::query("INSERT INTO receive_mappings(id,project_id,reference,address_index,address,created_at) VALUES(1,1,'order',0,?,0)").bind(ADDRESS).execute(&app.db).await.unwrap();
     sqlx::query("INSERT INTO chain_state(chain,next_height) VALUES(?,1)")
         .bind(CHAIN)
         .execute(&app.db)
@@ -352,7 +354,23 @@ async fn native_and_erc20_seen_confirmed_exact_strings_and_duplicate_observation
         assert_eq!(payload["amount"], json!(AMOUNT));
         assert_eq!(payload["block"]["height"], json!("1"));
         assert_eq!(payload["block"]["hash"], hash(1));
+        // The payer: a native transfer's `from`, a token transfer's first indexed topic.
+        let payer = if payload["asset"] == NATIVE {
+            PAYER
+        } else {
+            ZERO_ADDRESS
+        };
+        assert_eq!(payload["from"], payer);
     }
+    let listed: Vec<String> = sqlx::query_scalar("SELECT sender FROM transfers ORDER BY asset")
+        .fetch_all(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        listed,
+        [ZERO_ADDRESS, PAYER],
+        "token, then native, by asset id"
+    );
 }
 
 #[tokio::test]
@@ -447,12 +465,12 @@ async fn chain_id_mismatch_leaves_checkpoint_untouched_and_worker_unready() {
 }
 
 #[tokio::test]
-async fn unconfirmed_reorg_orphans_and_removes_pending_seen_deliveries_then_rescans() {
+async fn unconfirmed_reorg_retracts_every_delivered_or_pending_seen_then_rescans() {
     let rpc = FakeRpc::start().await;
     let app = app(&rpc, None).await;
     seed(&app).await;
     step(&app).await.unwrap();
-    // Keep one delivered event as history; only unsent seen deliveries may be removed.
+    // One `seen` was delivered, the other is still pending: both receivers-to-be are retracted.
     sqlx::query("UPDATE webhook_deliveries SET sent_at=1 WHERE event_id=(SELECT id FROM transfer_events ORDER BY id LIMIT 1)").execute(&app.db).await.unwrap();
     {
         let mut data = rpc.data.lock().unwrap();
@@ -463,10 +481,10 @@ async fn unconfirmed_reorg_orphans_and_removes_pending_seen_deliveries_then_resc
     assert_eq!(states(&app).await, vec!["orphaned", "orphaned"]);
     assert_eq!(next(&app).await, 1);
     assert_eq!(count(&app, "chain_blocks").await, 0);
-    // Each of the two transfers gained an `orphaned` event, but only the one whose `seen` was
-    // sent has an `orphaned` delivery (besides that sent `seen`).
+    // Each of the two transfers gained an `orphaned` event and an `orphaned` delivery: after the
+    // pending `seen`, which the receiver still gets first, then its retraction, in that order.
     assert_eq!(count(&app, "transfer_events").await, 4);
-    assert_eq!(count(&app, "webhook_deliveries").await, 2);
+    assert_eq!(count(&app, "webhook_deliveries").await, 4);
     assert_eq!(sequence(&app).await, None);
     step(&app).await.unwrap();
     assert_eq!(next(&app).await, 2);
@@ -570,9 +588,12 @@ async fn a_transfer_seen_orphaned_seen_again_and_confirmed_emits_each_transition
     assert_eq!(
         deliveries,
         vec![
-            // wh_unsent's first `seen` was never sent, so it was dropped and it is told nothing.
+            // wh_unsent's `seen` is still pending when the transfer is orphaned, so it is queued
+            // to be told, in order after that `seen`, and again for the second `seen`.
             row("wh_test", "seen", true),
+            row("wh_unsent", "seen", false),
             row("wh_test", "orphaned", false),
+            row("wh_unsent", "orphaned", false),
             row("wh_test", "seen", false),
             row("wh_unsent", "seen", false),
             row("wh_test", "confirmed", false),
@@ -607,7 +628,7 @@ async fn confirmed_reorg_fails_closed_without_changing_events_or_checkpoint() {
     assert_eq!(count(&app, "webhook_deliveries").await, 4);
     assert_eq!(sequence(&app).await, Some(1));
     // Keep the delivery worker from attempting fixture-only encrypted secrets.
-    sqlx::query("UPDATE webhook_deliveries SET next_attempt_at=?")
+    sqlx::query("UPDATE webhooks SET next_attempt_at=?")
         .bind(payroof::time::now() + 3600)
         .execute(&app.db)
         .await
@@ -1207,4 +1228,576 @@ async fn old_block_hashes_are_pruned_in_batches_and_recent_ones_kept() {
         .await
         .unwrap();
     assert_eq!(tip, Some(hash(3)));
+}
+
+/// What each receiver's queue looks like: (event, delivered, given up), in delivery order.
+async fn queue_of(app: &App, webhook: &str) -> Vec<(String, bool, bool)> {
+    sqlx::query_as(
+        "SELECT event,sent_at IS NOT NULL,failed_at IS NOT NULL FROM webhook_deliveries
+         WHERE webhook_id=? ORDER BY id",
+    )
+    .bind(webhook)
+    .fetch_all(&app.db)
+    .await
+    .unwrap()
+}
+fn queued(events: &[(&str, bool, bool)]) -> Vec<(String, bool, bool)> {
+    events
+        .iter()
+        .map(|(event, sent, failed)| (event.to_string(), *sent, *failed))
+        .collect()
+}
+
+/// Regression: a retraction used to be queued only for receivers that were *sent* the latest
+/// `seen`. A receiver that was sent the first `seen` but whose second one was still pending when
+/// the transfer was orphaned again got no second retraction.
+#[tokio::test]
+async fn every_receiver_with_a_live_seen_is_retracted_even_when_the_latest_seen_is_pending() {
+    let rpc = FakeRpc::start().await;
+    let app = app(&rpc, None).await;
+    seed(&app).await;
+    for (id, events) in [
+        // Wants no `seen`, so there is nothing to retract for it.
+        ("wh_confirmed_only", "[\"confirmed\"]"),
+        // Its first `seen` is given up: that one needs no retraction.
+        ("wh_gave_up", "[\"seen\"]"),
+    ] {
+        sqlx::query("INSERT INTO webhooks(id,project_id,url,events_json,secret_ciphertext,created_at) VALUES(?,1,'http://127.0.0.1:1',?,'unused',0)")
+            .bind(id)
+            .bind(events)
+            .execute(&app.db)
+            .await
+            .unwrap();
+    }
+    rpc.data.lock().unwrap().logs.clear();
+    step(&app).await.unwrap(); // seen #1
+    sqlx::query("UPDATE webhook_deliveries SET sent_at=1 WHERE webhook_id='wh_test'")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE webhook_deliveries SET failed_at=1 WHERE webhook_id='wh_gave_up'")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    // The block is replaced (orphaned #1), then the transaction is mined again (seen #2) ...
+    rpc.data
+        .lock()
+        .unwrap()
+        .blocks
+        .insert(1, block(1, 11, 0, vec![]));
+    step(&app).await.unwrap();
+    step(&app).await.unwrap();
+    {
+        let mut data = rpc.data.lock().unwrap();
+        data.head = 2;
+        data.blocks.insert(2, block(2, 12, 11, vec![native(100)]));
+        data.receipts
+            .insert(hash(100), json!({"status":"0x1","blockHash":hash(12)}));
+    }
+    step(&app).await.unwrap();
+    assert_eq!(states(&app).await, vec!["seen"]);
+    // ... and that block is replaced too, while `seen` #2 is still waiting in every queue.
+    rpc.data
+        .lock()
+        .unwrap()
+        .blocks
+        .insert(2, block(2, 14, 11, vec![]));
+    step(&app).await.unwrap();
+    assert_eq!(states(&app).await, vec!["orphaned"]);
+
+    // The receiver that got `seen` #1 is retracted twice, once per `seen`, in order.
+    assert_eq!(
+        queue_of(&app, "wh_test").await,
+        queued(&[
+            ("seen", true, false),
+            ("orphaned", false, false),
+            ("seen", false, false),
+            ("orphaned", false, false),
+        ])
+    );
+    // The first `seen` was given up, so only the second one is retracted.
+    assert_eq!(
+        queue_of(&app, "wh_gave_up").await,
+        queued(&[
+            ("seen", false, true),
+            ("seen", false, false),
+            ("orphaned", false, false)
+        ])
+    );
+    // Never subscribed to `seen`: never retracted.
+    assert_eq!(queue_of(&app, "wh_confirmed_only").await, queued(&[]));
+    // Every orphaned transition is one event, however many receivers it reaches.
+    let events: Vec<String> =
+        sqlx::query_scalar("SELECT event FROM transfer_events ORDER BY rowid")
+            .fetch_all(&app.db)
+            .await
+            .unwrap();
+    assert_eq!(events, ["seen", "orphaned", "seen", "orphaned"]);
+}
+
+/// A transfer's deliveries to one receiver are queued in the order its events happened, and a
+/// receiver that is backing off keeps its schedule when more deliveries arrive.
+#[tokio::test]
+async fn deliveries_are_queued_in_event_order_and_do_not_reset_a_backoff() {
+    let rpc = FakeRpc::start().await;
+    let app = app(&rpc, None).await;
+    seed(&app).await;
+    sqlx::query("UPDATE webhooks SET next_attempt_at=NULL")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    rpc.data.lock().unwrap().logs.clear();
+    step(&app).await.unwrap(); // seen: an idle receiver becomes due now
+    let due: Option<i64> = sqlx::query_scalar("SELECT next_attempt_at FROM webhooks")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert!(due.is_some_and(|due| due <= payroof::time::now()));
+    let later = payroof::time::now() + 3600;
+    sqlx::query("UPDATE webhooks SET next_attempt_at=?")
+        .bind(later)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    rpc.data.lock().unwrap().head = 2;
+    step(&app).await.unwrap(); // confirmed: queued behind the seen, schedule untouched
+    assert_eq!(
+        queue_of(&app, "wh_test").await,
+        queued(&[("seen", false, false), ("confirmed", false, false)])
+    );
+    let kept: Option<i64> = sqlx::query_scalar("SELECT next_attempt_at FROM webhooks")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(kept, Some(later));
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM webhook_deliveries ORDER BY id")
+        .fetch_all(&app.db)
+        .await
+        .unwrap();
+    assert!(ids.windows(2).all(|w| w[0] < w[1]));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Holdings: confirmed movements of the watched address, applied at the confirmation depth (2).
+// ---------------------------------------------------------------------------------------------
+
+fn pad(address: &str) -> String {
+    format!("0x{}{}", "0".repeat(24), &address[2..])
+}
+/// A `Transfer` of `amount` (decimal) of `contract` in block `block_id`.
+fn token_transfer(tx: u64, block_id: u64, from: &str, to: &str, amount: u64) -> Value {
+    json!({"address":TOKEN,"blockHash":hash(block_id),"transactionHash":hash(tx),"logIndex":"0x0","removed":false,
+           "topics":[TOPIC,pad(from),pad(to)],"data":format!("0x{amount:064x}")})
+}
+fn native_tx(tx: u64, from: &str, to: &str, value: u128) -> Value {
+    json!({"hash":hash(tx),"from":from,"to":to,"value":format!("0x{value:x}"),"gasPrice":"0x1"})
+}
+fn receipt(block_id: u64, status: &str, extra: Value) -> Value {
+    let mut r = json!({"status":status,"blockHash":hash(block_id)});
+    r.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    r
+}
+/// Empty blocks 1..=n chained as `base + height` (so a second call with another base forks).
+fn empty_chain(data: &mut RpcData, base: u64, n: u64) {
+    data.blocks.clear();
+    set_chain(data, base, 1, n);
+    data.receipts.clear();
+    data.logs.clear();
+}
+/// The one holdings row, as (balance, approximate, payers).
+async fn held(app: &App, asset: &str) -> Option<(String, bool, Vec<String>)> {
+    sqlx::query("SELECT balance,approximate,payers_json FROM holdings WHERE asset=?")
+        .bind(asset)
+        .fetch_optional(&app.db)
+        .await
+        .unwrap()
+        .map(|r| {
+            (
+                num_bigint_decimal(r.get::<&[u8], _>("balance")),
+                r.get::<bool, _>("approximate"),
+                serde_json::from_str(r.get("payers_json")).unwrap(),
+            )
+        })
+}
+fn num_bigint_decimal(bytes: &[u8]) -> String {
+    assert_eq!(bytes.len(), 32);
+    bytes
+        .iter()
+        .fold(0u128, |acc, b| {
+            acc.checked_mul(256).unwrap() + u128::from(*b)
+        })
+        .to_string()
+}
+async fn total(app: &App, asset: &str) -> Option<(String, i64)> {
+    sqlx::query("SELECT total,addresses FROM holding_totals WHERE asset=?")
+        .bind(asset)
+        .fetch_optional(&app.db)
+        .await
+        .unwrap()
+        .map(|r| (r.get("total"), r.get("addresses")))
+}
+async fn applied_height(app: &App) -> i64 {
+    sqlx::query_scalar("SELECT holdings_height FROM chain_state")
+        .fetch_one(&app.db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn token_movements_in_and_out_apply_only_at_the_confirmation_depth() {
+    let rpc = FakeRpc::start().await;
+    {
+        let mut data = rpc.data.lock().unwrap();
+        empty_chain(&mut data, 0, 5);
+        data.blocks.insert(1, block(1, 1, 0, vec![]));
+        data.logs = vec![
+            token_transfer(200, 1, PAYER, ADDRESS, 1000),
+            token_transfer(201, 2, ADDRESS, ZERO_ADDRESS, 400),
+            // Neither side is watched: no effect, and no per-address work.
+            token_transfer(202, 2, PAYER, ZERO_ADDRESS, 5),
+        ];
+    }
+    let app = app(&rpc, None).await;
+    seed(&app).await;
+    let asset = token_asset();
+    step(&app).await.unwrap(); // block 1 seen
+    assert_eq!(held(&app, &asset).await, None, "seen is not held");
+    step(&app).await.unwrap(); // block 2: block 1 is 2 deep
+    assert_eq!(
+        held(&app, &asset).await,
+        Some(("1000".into(), false, vec![PAYER.into()]))
+    );
+    assert_eq!(total(&app, &asset).await, Some(("1000".into(), 1)));
+    assert_eq!(applied_height(&app).await, 1);
+    // The spending of block 2 is recorded now and applied when block 3 is scanned.
+    let pending: Vec<(i64, String)> = sqlx::query_as("SELECT block_height,amount FROM movements")
+        .fetch_all(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(pending, [(2, "400".to_string())]);
+    step(&app).await.unwrap();
+    assert_eq!(
+        held(&app, &asset).await,
+        Some(("600".into(), false, vec![PAYER.into()]))
+    );
+    assert_eq!(total(&app, &asset).await, Some(("600".into(), 1)));
+    assert_eq!(applied_height(&app).await, 2);
+    // Scanning on, or repeating a step at the tip, never applies anything twice.
+    for _ in 0..4 {
+        step(&app).await.unwrap();
+    }
+    assert_eq!(
+        held(&app, &asset).await,
+        Some(("600".into(), false, vec![PAYER.into()]))
+    );
+    assert_eq!(total(&app, &asset).await, Some(("600".into(), 1)));
+    assert_eq!(applied_height(&app).await, 4);
+    // Spending everything leaves the row, empty, and the aggregate without the address.
+    {
+        let mut data = rpc.data.lock().unwrap();
+        data.logs.push(token_transfer(203, 6, ADDRESS, PAYER, 600));
+        for n in 6..=8 {
+            data.blocks.insert(n, block(n, n, n - 1, vec![]));
+        }
+        data.head = 8;
+    }
+    for _ in 0..3 {
+        step(&app).await.unwrap();
+    }
+    assert_eq!(
+        held(&app, &asset).await,
+        Some(("0".into(), false, vec![PAYER.into()]))
+    );
+    assert_eq!(total(&app, &asset).await, Some(("0".into(), 0)));
+}
+
+#[tokio::test]
+async fn native_spending_costs_value_plus_fee_including_l1_and_failed_transactions() {
+    let rpc = FakeRpc::start().await;
+    let funded: u128 = 10u128.pow(18);
+    {
+        let mut data = rpc.data.lock().unwrap();
+        empty_chain(&mut data, 0, 6);
+        data.blocks.insert(
+            1,
+            block(1, 1, 0, vec![native_tx(100, PAYER, ADDRESS, funded)]),
+        );
+        data.blocks.insert(
+            2,
+            block(
+                2,
+                2,
+                1,
+                vec![
+                    // Pays 100 plus 21000 gas at 1 gwei plus an L1 fee of 1000.
+                    native_tx(101, ADDRESS, PAYER, 100),
+                    // Unrelated traffic must not cost a receipt.
+                    native_tx(102, PAYER, ZERO_ADDRESS, 5),
+                ],
+            ),
+        );
+        data.blocks.insert(
+            3,
+            block(
+                3,
+                3,
+                2,
+                // Reverted: only the fee is lost; the receipt has no effectiveGasPrice, so the
+                // transaction's own gasPrice (1) applies. A zero-value transaction costs its fee too.
+                vec![
+                    native_tx(103, ADDRESS, PAYER, 777),
+                    native_tx(104, ADDRESS, PAYER, 0),
+                ],
+            ),
+        );
+        data.receipts.insert(
+            hash(100),
+            receipt(
+                1,
+                "0x1",
+                json!({"gasUsed":"0x5208","effectiveGasPrice":"0x1"}),
+            ),
+        );
+        data.receipts.insert(
+            hash(101),
+            receipt(
+                2,
+                "0x1",
+                json!({"gasUsed":"0x5208","effectiveGasPrice":"0x3b9aca00","l1Fee":"0x3e8"}),
+            ),
+        );
+        data.receipts
+            .insert(hash(103), receipt(3, "0x0", json!({"gasUsed":"0x64"})));
+        data.receipts.insert(
+            hash(104),
+            receipt(
+                3,
+                "0x1",
+                json!({"gasUsed":"0x5208","effectiveGasPrice":"0x2"}),
+            ),
+        );
+        data.logs.clear();
+    }
+    let app = app(&rpc, None).await;
+    seed(&app).await;
+    for _ in 0..5 {
+        step(&app).await.unwrap();
+    }
+    let fee_101 = 21_000u128 * 1_000_000_000 + 1000;
+    let expected = funded - (100 + fee_101) - 100 - 21_000 * 2;
+    assert_eq!(
+        held(&app, NATIVE).await,
+        Some((expected.to_string(), false, vec![PAYER.into()]))
+    );
+    assert_eq!(total(&app, NATIVE).await, Some((expected.to_string(), 1)));
+    let receipts: Vec<String> = rpc
+        .data
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .filter(|c| c["method"] == "eth_getTransactionReceipt")
+        .map(|c| c["params"][0].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        receipts.len(),
+        4,
+        "receipts only for transactions to or from a watched address: {receipts:?}"
+    );
+    assert!(!receipts.contains(&hash(102)));
+}
+
+#[tokio::test]
+async fn spending_beyond_what_was_seen_clamps_to_zero_and_is_approximate() {
+    let rpc = FakeRpc::start().await;
+    {
+        let mut data = rpc.data.lock().unwrap();
+        empty_chain(&mut data, 0, 8);
+        // Funds that predate scanning leave first, then a payment arrives.
+        data.logs = vec![
+            token_transfer(300, 1, ADDRESS, PAYER, 50),
+            token_transfer(301, 3, PAYER, ADDRESS, 30),
+        ];
+    }
+    let app = app(&rpc, None).await;
+    seed(&app).await;
+    let asset = token_asset();
+    for _ in 0..2 {
+        step(&app).await.unwrap();
+    }
+    assert_eq!(held(&app, &asset).await, Some(("0".into(), true, vec![])));
+    assert_eq!(total(&app, &asset).await, Some(("0".into(), 0)));
+    for _ in 0..3 {
+        step(&app).await.unwrap();
+    }
+    // The flag stays: the balance may be lower than the truth.
+    assert_eq!(
+        held(&app, &asset).await,
+        Some(("30".into(), true, vec![PAYER.into()]))
+    );
+    assert_eq!(total(&app, &asset).await, Some(("30".into(), 1)));
+}
+
+#[tokio::test]
+async fn payers_are_distinct_most_recent_first_and_at_most_eight() {
+    let rpc = FakeRpc::start().await;
+    let payers: Vec<String> = (1..=10u64).map(|n| format!("0x{n:040x}")).collect();
+    {
+        let mut data = rpc.data.lock().unwrap();
+        empty_chain(&mut data, 0, 14);
+        for (n, payer) in payers.iter().enumerate() {
+            data.logs.push(token_transfer(
+                400 + n as u64,
+                n as u64 + 1,
+                payer,
+                ADDRESS,
+                1,
+            ));
+        }
+        // The first payer pays again last: it moves to the front instead of repeating.
+        data.logs
+            .push(token_transfer(450, 11, &payers[0], ADDRESS, 1));
+    }
+    let app = app(&rpc, None).await;
+    seed(&app).await;
+    for _ in 0..13 {
+        step(&app).await.unwrap();
+    }
+    let (balance, _, listed) = held(&app, &token_asset()).await.unwrap();
+    assert_eq!(balance, "11");
+    let mut expected = vec![payers[0].clone()];
+    expected.extend(payers.iter().skip(2).rev().take(7).cloned());
+    assert_eq!(listed, expected);
+    assert_eq!(listed.len(), 8);
+}
+
+#[tokio::test]
+async fn a_reorg_before_confirmation_never_touches_holdings() {
+    let rpc = FakeRpc::start().await;
+    {
+        let mut data = rpc.data.lock().unwrap();
+        empty_chain(&mut data, 0, 3);
+        data.logs = vec![
+            token_transfer(500, 1, PAYER, ADDRESS, 1000),
+            token_transfer(501, 2, ADDRESS, PAYER, 900),
+        ];
+    }
+    let app = app(&rpc, None).await;
+    seed(&app).await;
+    let asset = token_asset();
+    step(&app).await.unwrap();
+    step(&app).await.unwrap(); // block 2 seen; block 1 applied
+    let before = held(&app, &asset).await;
+    assert_eq!(before.as_ref().unwrap().0, "1000");
+    assert_eq!(count_rows(&app, "movements").await, 1);
+    // Block 2 is replaced by a block without the spending.
+    {
+        let mut data = rpc.data.lock().unwrap();
+        data.blocks.insert(2, block(2, 22, 1, vec![]));
+        data.blocks.insert(3, block(3, 23, 22, vec![]));
+        data.logs.retain(|l| l["transactionHash"] != hash(501));
+    }
+    step(&app).await.unwrap(); // rewinds block 2
+    assert_eq!(
+        count_rows(&app, "movements").await,
+        0,
+        "unapplied movements go"
+    );
+    assert_eq!(held(&app, &asset).await, before);
+    assert_eq!(applied_height(&app).await, 1);
+    for _ in 0..3 {
+        step(&app).await.unwrap();
+    }
+    assert_eq!(
+        held(&app, &asset).await,
+        before,
+        "the orphaned spending never counted"
+    );
+    assert_eq!(total(&app, &asset).await, Some(("1000".into(), 1)));
+    assert_eq!(applied_height(&app).await, 2);
+}
+
+#[tokio::test]
+async fn a_reorg_below_applied_movements_fails_closed() {
+    let rpc = FakeRpc::start().await;
+    {
+        let mut data = rpc.data.lock().unwrap();
+        empty_chain(&mut data, 0, 3);
+        data.logs = vec![token_transfer(600, 1, ADDRESS, PAYER, 5)];
+    }
+    let app = app(&rpc, None).await;
+    seed(&app).await;
+    for _ in 0..3 {
+        step(&app).await.unwrap();
+    }
+    assert_eq!(applied_height(&app).await, 2);
+    let before = held(&app, &token_asset()).await;
+    {
+        let mut data = rpc.data.lock().unwrap();
+        for n in 1..=3 {
+            data.blocks.insert(n, block(n, 50 + n, 50 + n - 1, vec![]));
+        }
+        data.logs.clear();
+    }
+    // Block 3 is rewound (nothing applied there), then block 2, then the applied block 1 is reached.
+    let error = loop {
+        if let Err(e) = step(&app).await {
+            break e;
+        }
+        assert!(
+            next(&app).await > 1,
+            "must not rewind past the applied movement"
+        );
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("reorg crosses applied holdings movement"),
+        "{error}"
+    );
+    assert_eq!(held(&app, &token_asset()).await, before);
+    assert_eq!(count_rows(&app, "movements").await, 1);
+}
+
+async fn count_rows(app: &App, table: &str) -> i64 {
+    let query = match table {
+        "movements" => "SELECT COUNT(*) FROM movements",
+        _ => panic!("unsupported test table"),
+    };
+    sqlx::query_scalar(query).fetch_one(&app.db).await.unwrap()
+}
+
+#[tokio::test]
+async fn applying_holdings_and_advancing_the_checkpoint_are_one_transaction() {
+    let rpc = FakeRpc::start().await;
+    {
+        let mut data = rpc.data.lock().unwrap();
+        empty_chain(&mut data, 0, 2);
+        data.logs = vec![token_transfer(700, 1, PAYER, ADDRESS, 9)];
+    }
+    let mut app = app(&rpc, None).await;
+    Arc::get_mut(&mut app).unwrap().config.chains[0].confirmations = 1;
+    seed(&app).await;
+    // The checkpoint write is the last statement; its failure undoes the balance written before it.
+    sqlx::query("CREATE TRIGGER reject_checkpoint BEFORE UPDATE OF next_height ON chain_state BEGIN SELECT RAISE(ABORT,'test checkpoint failure'); END").execute(&app.db).await.unwrap();
+    assert!(step(&app).await.is_err());
+    assert_eq!(held(&app, &token_asset()).await, None);
+    assert_eq!(total(&app, &token_asset()).await, None);
+    assert_eq!(
+        applied_height(&app).await,
+        -1,
+        "the applied height rolls back too"
+    );
+    sqlx::query("DROP TRIGGER reject_checkpoint")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    step(&app).await.unwrap();
+    assert_eq!(held(&app, &token_asset()).await.unwrap().0, "9");
+    assert_eq!(applied_height(&app).await, 1);
+    // A repeated step re-reads the tip and applies nothing again.
+    step(&app).await.unwrap();
+    assert_eq!(held(&app, &token_asset()).await.unwrap().0, "9");
 }

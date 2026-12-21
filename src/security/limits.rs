@@ -1,5 +1,8 @@
+//! Fixed-window rate limiting backed by the `rate_limits` table.
 use crate::http::error::{Error, Result};
 use crate::{App, time::now};
+/// Counts one request of `identity` in `bucket` for the current `seconds`-long window and refuses it
+/// beyond `max`. The table is capped (`rate_limit_entries`): when full, only existing counters advance.
 pub async fn allow(app: &App, identity: &str, bucket: &str, seconds: i64, max: i64) -> Result<()> {
     let identity = crate::security::secret::hash(identity);
     let window = now() / seconds;

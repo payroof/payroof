@@ -1,3 +1,4 @@
+//! Canonical CAIP-19 asset identifiers.
 /// Splits a CAIP-19 asset id, `eip155:N/erc20:0x…` or `eip155:N/slip44:N`, into its
 /// chain and kind. Only canonical, lowercase ids are accepted.
 pub fn classify(id: &str) -> Option<(&str, &'static str)> {

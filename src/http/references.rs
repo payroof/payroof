@@ -1,3 +1,4 @@
+//! References: idempotent address allocation and the transfers a reference received.
 use super::{
     auth,
     error::{Error, Result},
@@ -14,6 +15,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use sqlx::Row;
+/// `PUT /v1/projects/{project}/references/{reference}`: the reference's address, allocated on first use.
 pub async fn allocate(
     State(app): State<App>,
     Path((p, reference)): Path<(String, String)>,
@@ -68,14 +70,13 @@ pub async fn allocate(
         };
         sqlx::query(
             "INSERT INTO receive_mappings
-             (project_id,reference,address_index,address,allocated_sequence,created_at)
-             VALUES(?,?,?,?,?,?)",
+             (project_id,reference,address_index,address,created_at)
+             VALUES(?,?,?,?,?)",
         )
         .bind(a.project_id)
         .bind(&reference)
         .bind(index)
         .bind(&address)
-        .bind(index + 1)
         .bind(crate::time::now())
         .execute(&mut *tx)
         .await?;
@@ -126,7 +127,7 @@ pub async fn transfers(
     .await?
     .ok_or_else(Error::not_found)?;
     let rows = sqlx::query(
-        "SELECT t.id,t.chain,t.asset,t.address,t.transaction_id,t.amount,t.state,
+        "SELECT t.id,t.chain,t.asset,t.address,t.sender,t.transaction_id,t.amount,t.state,
                 t.block_height,t.block_hash
          FROM transfers t JOIN receive_mappings m ON m.id=t.mapping_id AND m.project_id=t.project_id
          WHERE m.project_id=? AND m.reference=?
@@ -145,6 +146,7 @@ pub async fn transfers(
                 "chain": r.get::<String,_>("chain"),
                 "asset": r.get::<String,_>("asset"),
                 "address": r.get::<String,_>("address"),
+                "from": r.get::<String,_>("sender"),
                 "transaction": r.get::<String,_>("transaction_id"),
                 "amount": r.get::<String,_>("amount"),
                 "state": r.get::<String,_>("state"),
