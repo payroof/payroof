@@ -60,7 +60,7 @@ jobs:
       - run: docker build -t payroof:ci .
       - uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.5.1
         with:
-          version: v1.5.1
+          version: v1.11.0  # 1.5.1 finds no Solidity 0.9.0 for Linux arm64
       - run: tests/anvil.sh --image payroof:ci
       - name: Report size; the built-in healthcheck fails cleanly when nothing listens
         run: |
