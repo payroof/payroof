@@ -3,6 +3,20 @@
 All notable changes to this project are documented in this file. The format is based
 on Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [0.9.1] - 2026-12-26
+
+The server, its API and the contracts are the same as in 0.9.0.
+
+### Added
+
+- The documentation site serves the plain-text guide for coding agents at
+  <https://payroof.github.io/payroof/llms.txt>.
+
+### Changed
+
+- The documentation, the example prompts and the home page in `site/` name no particular
+  server. `site/build.sh SITE_ORIGIN API_ORIGIN OUTPUT_DIR` builds the page for your domains.
+
 ## [0.9.0] - 2026-12-26
 
 ### Breaking
@@ -53,7 +67,7 @@ on Keep a Changelog, and this project adheres to Semantic Versioning.
 ### Added
 
 - A documentation site, <https://payroof.github.io/payroof/>, with new guides for getting started and webhooks.
-- A new page at <https://payroof.top>, with its source in `site/`, and a prompt that lets an AI agent add payments to a project.
+- A home page for a server, with its source in `site/`, and a prompt that lets an AI agent add payments to a project.
 - `create2` projects: every address is a deposit contract at a CREATE2 address, swept by the merchant, with an optional fee (`[create2]`, `create2_factory`). See `docs/contracts.md`. The contracts are not audited.
 - `GET /v1/projects/{project}/addresses`: the (chain, index) pairs that were paid, with a cursor for later synchronisation.
 - Quotas of unpaid addresses per project and server, a reserve for proven and trusted projects, `[projects."prj_..."]` settings, and `server_allocations_per_minute` and `address_reads_per_minute` limits.

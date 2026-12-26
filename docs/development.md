@@ -51,5 +51,8 @@ npm run dev      # preview while writing
 npm run build    # what CI runs; fails on a dead link
 ```
 
-The page at <https://payroof.top> is in [`site/`](../site). `site/build.sh OUTPUT_DIR` builds it, with
-its plain-text guide made from these docs.
+The build also writes [`llms.txt`](https://payroof.github.io/payroof/llms.txt), the plain-text guide for
+coding agents, with `docs/llms.sh`.
+
+[`site/`](../site) is a home page for a Payroof server.
+`site/build.sh SITE_ORIGIN API_ORIGIN OUTPUT_DIR` builds it for your domains, with the same guide.

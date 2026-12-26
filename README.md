@@ -6,7 +6,7 @@
   <a href="https://github.com/payroof/payroof/actions/workflows/ci.yml"><img src="https://github.com/payroof/payroof/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://crates.io/crates/payroof"><img src="https://img.shields.io/crates/v/payroof.svg" alt="crates.io"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License: MIT OR Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/version-0.9.0-informational" alt="Version 0.9.0">
+  <img src="https://img.shields.io/badge/version-0.9.1-informational" alt="Version 0.9.1">
 </p>
 
 **Accept crypto payments on EVM chains without ever handing over a spending key.**
@@ -14,8 +14,8 @@ Payroof gives each order its own payment address, watches the chains for money a
 tells your app with a signed webhook. It only knows public keys, so it can watch your
 addresses but can never spend from them.
 
-A public server runs at [`api.payroof.top`](https://payroof.top), ready for Payroof Wallet and
-Stor. Or run your own: one static binary and SQLite, comfortable on a 1 vCPU / 1 GB VPS.
+Run your own server for Payroof Wallet, Stor and your apps: one static binary and SQLite,
+comfortable on a 1 vCPU / 1 GB VPS.
 
 <p align="center">
   <img src="docs/assets/accept-payments.svg" alt="An AI agent is asked to accept crypto payments. It reads the guide, asks for access, gets an address per order and listens for the webhook. The same two calls then take payments in a store, a marketplace, an exchange and a game" width="900">
@@ -26,7 +26,7 @@ Stor. Or run your own: one static binary and SQLite, comfortable on a 1 vCPU / 1
 Give your coding agent this prompt. You approve its access in the Wallet; it never sees a spending key.
 
 ```text
-Read https://payroof.top/llms.txt and add crypto payments to this project with Payroof.
+Read https://payroof.github.io/payroof/llms.txt and add crypto payments to this project with Payroof.
 - Pair with the permissions "references" and "webhooks" only, and ask me to approve the link in Payroof Wallet. Keep the token and the webhook secret on the server.
 - Create one reference for each order and show the buyer the address of the chain they pay on.
 - Verify the signature of every webhook, ignore repeats, and deliver only on "confirmed".
@@ -114,7 +114,7 @@ Events of one transfer arrive in order; a dead receiver cannot delay another. Se
 |---|---|
 | Homebrew | `brew install payroof/tap/payroof` |
 | Cargo | `cargo install payroof` |
-| Docker | `docker pull ghcr.io/payroof/payroof:0.9.0` (see [`compose.yaml`](compose.yaml)) |
+| Docker | `docker pull ghcr.io/payroof/payroof:0.9.1` (see [`compose.yaml`](compose.yaml)) |
 | Binaries | [GitHub Releases](https://github.com/payroof/payroof/releases) |
 
 ## Quick start

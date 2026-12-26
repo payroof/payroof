@@ -2,8 +2,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "llms": "sh llms.sh > public/llms.txt",
     "dev": "vitepress dev",
-    "build": "vitepress build",
+    "build": "npm run llms && vitepress build",
     "preview": "vitepress preview"
   },
   "devDependencies": {

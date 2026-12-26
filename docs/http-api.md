@@ -462,7 +462,7 @@ The answer:
 {
   "id": "pair_...",
   "poll_secret": "pairsec_...",
-  "url": "https://api.payroof.top/v1/pairings/pair_...",
+  "url": "https://api.example.com/v1/pairings/pair_...",
   "expires_in": 300,
   "interval": 5
 }

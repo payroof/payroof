@@ -1,25 +1,18 @@
 #!/bin/sh
-# Builds payroof.top into the directory given as the only argument: this folder plus the
-# plain-text guide (`index.txt`, served to curl and as /llms.txt), made from docs/.
+# Builds a home page for a Payroof server: this folder plus the plain-text guide
+# (`index.txt`, to serve to curl and as /llms.txt).
+#   site/build.sh https://pay.example.com https://api.pay.example.com OUTPUT_DIR
 set -eu
-out=${1:?usage: site/build.sh OUTPUT_DIR}
+usage='usage: site/build.sh SITE_ORIGIN API_ORIGIN OUTPUT_DIR'
+site=${1:?$usage}
+api=${2:?$usage}
+out=${3:?$usage}
+for origin in "$site" "$api"; do
+  printf '%s\n' "$origin" | grep -Eqx 'https?://[a-z0-9.-]+(:[0-9]+)?' ||
+    { echo "not an origin (scheme://host[:port], no path): $origin" >&2; exit 2; }
+done
 root=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$out/assets"
-cp "$root/site/index.html" "$out/"
+sed -e "s#@SITE_ORIGIN@#$site#g" -e "s#@API_ORIGIN@#$api#g" "$root/site/index.html" > "$out/index.html"
 cp "$root"/site/assets/* "$root/docs/assets/accept-payments.svg" "$out/assets/"
-{
-  echo 'Payroof: watch-only crypto payments for EVM chains.'
-  echo 'API: https://api.payroof.top'
-  echo 'Docs: https://payroof.github.io/payroof/'
-  for page in getting-started webhooks http-api contracts; do
-    printf '\n\n'
-    # Without the front matter; links between pages lead to the published docs.
-    awk 'NR == 1 && /^---$/ { front = 1; next } front && /^---$/ { front = 0; next } !front' \
-      "$root/docs/$page.md" |
-      sed -E \
-        -e '/^!\[/d' \
-        -e 's#\]\(\.\./([^)]*)\)#](https://github.com/payroof/payroof/blob/main/\1)#g' \
-        -e 's#\]\(([a-z-]+)\.md([^)]*)\)#](https://payroof.github.io/payroof/\1\2)#g' \
-        -e "s,\]\(#,](https://payroof.github.io/payroof/$page#,g"
-  done
-} > "$out/index.txt"
+sh "$root/docs/llms.sh" "$api" > "$out/index.txt"

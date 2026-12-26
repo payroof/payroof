@@ -16,7 +16,7 @@ Give your coding agent this prompt. It reads the plain-text version of these doc
 you approve its access in the Wallet.
 
 ```text
-Read https://payroof.top/llms.txt and add crypto payments to this project with Payroof.
+Read https://payroof.github.io/payroof/llms.txt and add crypto payments to this project with Payroof.
 - Pair with the permissions "references" and "webhooks" only, and ask me to approve the link in Payroof Wallet. Keep the token and the webhook secret on the server.
 - Create one reference for each order and show the buyer the address of the chain they pay on.
 - Verify the signature of every webhook, ignore repeats, and deliver only on "confirmed".
@@ -30,12 +30,11 @@ Read https://payroof.top/llms.txt and add crypto payments to this project with P
 
 | Server | Use it for |
 |---|---|
-| `https://api.payroof.top` | The public server. Nothing to install |
-| Your own | Your chains, tokens, limits and fees. See [operations](operations.md) |
+| Your own | Production, with your chains, tokens, limits and fees. See [operations](operations.md) |
 | `http://127.0.0.1:8080` | Development, with a local test chain. [Roofer](https://payroof.github.io/roofer/) starts everything with one command |
 
 ```sh
-export PAYROOF=https://api.payroof.top
+export PAYROOF=https://api.example.com   # your server
 ```
 
 ## 2. Get a token

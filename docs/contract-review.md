@@ -24,7 +24,7 @@ mechanism or emergency withdrawal. A bad address cannot be fixed by the deployer
 | Deposit creation Keccak-256, without terms | `0x6cdd5190f04b482f47b0aba6415b8d7736d94b1e2bf2693c0033ef30349fbd2c` |
 | Runtime size | Deposit 1,915 bytes; factory 5,138 bytes |
 
-**Supported pair:** Payroof 0.9.0 and Wallet 0.7.0. Only this contract build is supported;
+**Supported pair:** Payroof 0.9 and Wallet 0.7. Only this contract build is supported;
 there is no backward compatibility or migration mode. The example configuration does not
 enable any mainnet factory.
 

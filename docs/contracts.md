@@ -138,7 +138,7 @@ arguments**. The deployment proxy's 32-byte salt is not a constructor argument. 
 JSON includes both `DepositFactory.sol` and `Deposit.sol`; it does not include tests, scripts,
 configuration files or credentials. Individual deposits are separate deployments.
 
-From the `v0.9.0` checkout, in `contracts/`, reproduce the input without an API key:
+From a checkout of this release, in `contracts/`, reproduce the input without an API key:
 
 ```sh
 forge build
