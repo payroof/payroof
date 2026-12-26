@@ -27,6 +27,13 @@ deployment. Never send payments to the factory address itself.
 | Arbitrum One | 42161 | [536,908,438](https://arbiscan.io/tx/0x0f131f34c5386eb79e0c3607ed90d149f586a223c1da3de551fdb47826303825) | 0.00002355953256 ETH |
 | BNB Smart Chain | 56 | [141,625,277](https://bscscan.com/tx/0xc01c801936b6a935f2f1047ac6f058a5869e106dc2279db9adf35edf385e3482) | 0.0000586378 BNB |
 
+Factory source and ABI:
+[Etherscan](https://etherscan.io/address/0x614F5C0e496C08820d5e4db852F812429B8fe333#code) ·
+[BaseScan](https://basescan.org/address/0x614F5C0e496C08820d5e4db852F812429B8fe333#code) ·
+[PolygonScan](https://polygonscan.com/address/0x614F5C0e496C08820d5e4db852F812429B8fe333#code) ·
+[Arbiscan](https://arbiscan.io/address/0x614F5C0e496C08820d5e4db852F812429B8fe333#code) ·
+[BscScan](https://bscscan.com/address/0x614F5C0e496C08820d5e4db852F812429B8fe333#code).
+
 All five transactions were mined on 26 December 2026 (UTC), with zero native value.
 Fees include Base's L1 data charge. The [deployment manifest](../contracts/deployments.json)
 records transaction hashes, canonical block hashes, the public deployer and fees in wei.
@@ -40,7 +47,7 @@ script/check-chain.sh "$CHAIN_ID" --recorded
 This checks the runtime, deposit creation hash, exact proxy calldata, sender, receipt status,
 inclusion in the recorded block and a deposit prediction against the shared vectors.
 Use a second provider for an independent comparison.
-An explorer link is not a claim of explorer source-code verification.
+Explorer verification compares source with bytecode; it is not a security audit.
 
 ## Addresses
 
@@ -122,6 +129,29 @@ forge test --no-cache                    # unit, fuzz, invariants and artifact c
 `forge script script/Vectors.s.sol` rewrites the three bytecode files and the vectors. Only run
 it for an intentional, reviewed address change. Update Wallet's embedded bytecode, factory
 address, runtime hash, test fixtures and Payroof's fixtures together.
+
+## Reproducing the explorer build
+
+The verification target is `src/DepositFactory.sol:DepositFactory`, with **no constructor
+arguments**. The deployment proxy's 32-byte salt is not a constructor argument. The standard
+JSON includes both `DepositFactory.sol` and `Deposit.sol`; it does not include tests, scripts,
+configuration files or credentials. Individual deposits are separate deployments.
+
+From the `v0.8.0` checkout, in `contracts/`, reproduce the input without an API key:
+
+```sh
+input=$(mktemp)
+forge verify-contract "$(jq -r .factory deployments.json)" src/DepositFactory.sol:DepositFactory \
+  --chain 1 --verifier etherscan --compiler-version 0.8.39+commit.ce47f2c8 \
+  --show-standard-json-input > "$input"
+echo "$input"
+```
+
+Use the same input on every network. Keep the [pinned build settings](../contracts/foundry.toml):
+Cancun, via IR, optimizer enabled with one run, metadata hash `none` and no CBOR trailer.
+Do not flatten the sources. For a new deployment, select its chain ID, supply
+`ETHERSCAN_API_KEY` through the environment and replace `--show-standard-json-input` and the
+output redirection with `--watch`. Source verification does not require a signing key.
 
 ## Deployment checks
 
