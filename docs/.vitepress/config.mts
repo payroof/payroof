@@ -65,6 +65,7 @@ export default defineConfig({
         items: [
           { text: 'Architecture', link: '/architecture' },
           { text: 'Deposit contracts', link: '/contracts' },
+          { text: 'Contract review', link: '/contract-review' },
         ],
       },
       {

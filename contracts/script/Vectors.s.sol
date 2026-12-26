@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
 import {Deposit} from "../src/Deposit.sol";
 import {DepositFactory} from "../src/DepositFactory.sol";
@@ -11,6 +11,7 @@ interface VmFiles {
     function toString(bytes calldata value) external pure returns (string memory);
     function toString(bytes32 value) external pure returns (string memory);
     function toString(address value) external pure returns (string memory);
+    function toString(uint256 value) external pure returns (string memory);
 }
 
 /// Writes the files other implementations are checked against: `forge script script/Vectors.s.sol`.
@@ -24,6 +25,11 @@ contract Vectors {
         VM.writeFile("vectors.json", vectors());
         VM.writeFile("deposit.creation.hex", creationCode());
         VM.writeFile("factory.creation.hex", factoryCreationCode());
+        VM.writeFile("factory.runtime.hex", factoryRuntimeCode());
+    }
+
+    function factoryRuntimeCode() public pure returns (string memory) {
+        return string.concat(VM.toString(type(DepositFactory).runtimeCode), "\n");
     }
 
     function factoryCreationCode() public pure returns (string memory) {
@@ -39,6 +45,8 @@ contract Vectors {
         json = string.concat(
             '{"deployed_factory":"',
             VM.toString(new Deploy().factoryAddress()),
+            '","factory_runtime_hash":"',
+            VM.toString(keccak256(type(DepositFactory).runtimeCode)),
             '","factory":"',
             VM.toString(address(FACTORY)),
             '","deposit_code_hash":"',
@@ -73,11 +81,11 @@ contract Vectors {
             '","fee_recipient":"',
             VM.toString(terms.feeRecipient),
             '","fee_bps":',
-            _decimal(terms.feeBps),
+            VM.toString(terms.feeBps),
             ',"namespace":"',
             VM.toString(namespace),
             '","index":',
-            _decimal(index)
+            VM.toString(index)
         );
         return string.concat(
             input,
@@ -89,14 +97,5 @@ contract Vectors {
             VM.toString(FACTORY.depositAddress(terms, namespace, index)),
             '"}'
         );
-    }
-
-    function _decimal(uint256 value) private pure returns (string memory) {
-        if (value == 0) return "0";
-        bytes memory out;
-        for (; value != 0; value /= 10) {
-            out = bytes.concat(bytes1(uint8(48 + value % 10)), out);
-        }
-        return string(out);
     }
 }

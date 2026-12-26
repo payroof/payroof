@@ -4,6 +4,7 @@ mod project;
 mod terms;
 
 pub use project::{Keys, Project};
+pub(crate) use terms::stored_factory;
 pub use terms::{Offered, Term, current_term, offered};
 
 use sqlx::{Row, SqliteConnection};
@@ -112,6 +113,12 @@ pub async fn backfill(app: &crate::App, chain: &crate::config::Chain) -> anyhow:
         .await?;
     let chain_id: i64 = row.get("id");
     let factory = terms::stored_factory(&row)?;
+    if let Some(address) = factory {
+        anyhow::ensure!(
+            app.factories.verified(&chain.id, address),
+            "waiting for factory verification before resuming backfill"
+        );
+    }
     // Without a factory no record has an address of its own on this chain.
     let rows = match factory {
         Some(_) => {

@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 
 const USAGE: &str = "usage: loadtest seed <db> <unpaid> <permanent> | loadtest run <db>";
 const CHAINS: [&str; 2] = ["eip155:31337", "eip155:31338"];
-const FACTORY: &str = "0x955ca370e055519d50d935e5f79f32b3eb54a895";
+const FACTORY: &str = "0x614f5c0e496c08820d5e4db852f812429b8fe333";
 const MERCHANT: &str = "0x4444444444444444444444444444444444444444";
 /// Projects besides the one the measurements use.
 const PROJECTS: u64 = 200;
@@ -324,6 +324,13 @@ async fn measure(path: &str) -> anyhow::Result<()> {
         Zeroizing::new([2; 32]),
         Zeroizing::new("3".repeat(64)),
     ));
+    for chain in &app.config.chains {
+        app.factories.confirm(
+            chain,
+            chain.factory().expect("seeded"),
+            create2::factory_runtime(),
+        )?;
+    }
 
     let mut tx = payroof::db::write(&app.db).await?;
     let project: i64 = sqlx::query_scalar("SELECT id FROM projects WHERE public_id=?")

@@ -31,7 +31,7 @@ pub const CHAIN: &str = "eip155:31337";
 pub const OTHER_CHAIN: &str = "eip155:31338";
 pub const TOKEN: &str = "0x1111111111111111111111111111111111111111";
 pub const PAYER: &str = "0x00000000000000000000000000000000000000aa";
-pub const FACTORY: &str = "0x955ca370e055519d50d935e5f79f32b3eb54a895";
+pub const FACTORY: &str = "0x614f5c0e496c08820d5e4db852f812429b8fe333";
 pub const FACTORY_2: &str = "0x2222222222222222222222222222222222222222";
 pub const RECIPIENT: &str = "0x3333333333333333333333333333333333333333";
 pub const MERCHANT: &str = "0x4444444444444444444444444444444444444444";
@@ -130,6 +130,11 @@ pub async fn app(settings: Value) -> App {
 /// As if every configured chain had completed its start-up at height 1.
 pub async fn ready(app: &App) {
     for chain in &app.config.chains {
+        if let Some(factory) = chain.factory() {
+            app.factories
+                .confirm(chain, factory, payroof::crypto::create2::factory_runtime())
+                .unwrap();
+        }
         sqlx::query(
             "UPDATE chain_state SET start_height=1,next_height=1,backfilled=1,create2_factory=?
              WHERE chain=?",
@@ -330,6 +335,8 @@ pub struct Chain {
     mined: u64,
     /// Factories that answer `DEPOSIT_CODE_HASH()` correctly.
     pub factories: BTreeSet<String>,
+    /// Optional runtime override, independent of the answer to the hash getter.
+    pub factory_code: Option<String>,
     pub calls: BTreeMap<String, u64>,
 }
 
@@ -442,7 +449,24 @@ fn answer(chain: &Chain, method: &str, params: &Value) -> Value {
                 .collect();
             json!(found)
         }
+        "eth_getCode" => {
+            assert_eq!(params[1], "latest");
+            if chain.factories.contains(params[0].as_str().unwrap()) {
+                json!(
+                    chain
+                        .factory_code
+                        .as_deref()
+                        .unwrap_or_else(|| payroof::crypto::create2::factory_runtime())
+                )
+            } else {
+                json!("0x")
+            }
+        }
         "eth_call" => {
+            assert_eq!(
+                params[0]["data"],
+                payroof::crypto::create2::deposit_code_hash_call()
+            );
             if chain.factories.contains(params[0]["to"].as_str().unwrap()) {
                 json!(payroof::crypto::hex::encode(
                     &payroof::crypto::create2::deposit_code_hash()

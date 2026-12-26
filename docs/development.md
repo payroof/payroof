@@ -24,10 +24,14 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 cargo build --locked --release
 docker build -t payroof:dev .
-(cd contracts && forge fmt --check && forge test)
+tests/anvil.sh --image payroof:dev
+(cd contracts && forge fmt --check && forge lint --no-cache -D warnings && script/analyze.sh && forge test --no-cache)
+tests/anvil.sh
 ```
 
-[Foundry](https://getfoundry.sh) is needed for the last line only; see [contracts](contracts.md).
+The last three checks use [Foundry](https://getfoundry.sh) v1.5.1, `jq`, `slither-analyzer==0.11.6`
+in an isolated Python environment and Docker. The opt-in Anvil test is ignored by normal Cargo runs;
+the wrapper deploys to a disposable node and runs it explicitly. See [contracts](contracts.md).
 
 The tests cover the life of an address (`tests/lifecycle.rs`), deposit contracts and new chains
 (`tests/create2.rs`), reorgs, webhook delivery, the HTTP API, a full disk

@@ -3,6 +3,30 @@
 All notable changes to this project are documented in this file. The format is based
 on Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [0.8.0] - 2026-12-26
+
+### Added
+
+- Deployed the deterministic factory to Ethereum, Base, Polygon, Arbitrum One and BNB Smart
+  Chain. [Receipts and verification](docs/contracts.md#mainnet-deployments) are available
+  for each network. This does not enable customer payments in the example configuration.
+
+### Breaking
+
+- The `create2` factory and deposit addresses changed. Use Wallet 0.6.0 with this build.
+  Only the current bytecode is supported. See the [contract review](docs/contract-review.md).
+- Invalid terms now revert during prediction. Nested batches are rejected, and automatic
+  fee attempts are bounded and isolated from the merchant payment.
+- Rust callers of `records::offered` must pass the application handle instead of just the
+  configuration, so it can check the current process's factory verification.
+
+### Security
+
+- Verify the factory runtime as well as the deposit hash, including after restart. Check the
+  proxy and deployed runtime during deployment. Require transient storage at factory creation.
+- Pin Solidity 0.8.39, check full-width fee arithmetic and exact token debits, and test the
+  scanner and sweeps against Docker Anvil. Added Forge lint and Slither in CI.
+
 ## [0.7.0] - 2026-12-26
 
 ### Breaking

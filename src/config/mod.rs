@@ -476,8 +476,8 @@ mod tests {
                 &format!("confirmations = 2\ncreate2_factory = \"{f}\""),
             ))
         };
-        assert!(factory("0x955CA370e055519D50d935e5F79f32B3Eb54a895"));
+        assert!(factory("0x614F5C0e496C08820d5e4db852F812429B8fe333"));
         assert!(!factory("0x0000000000000000000000000000000000000000"));
-        assert!(!factory("955CA370e055519D50d935e5F79f32B3Eb54a895"));
+        assert!(!factory("614F5C0e496C08820d5e4db852F812429B8fe333"));
     }
 }

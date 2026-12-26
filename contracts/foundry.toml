@@ -6,7 +6,7 @@ test = "test"
 script = "script"
 out = "out"
 libs = []
-solc_version = "0.8.34"
+solc_version = "0.8.39"
 evm_version = "cancun"
 optimizer = true
 # Every first sweep deploys a deposit: small code matters more than cheap calls.
@@ -14,7 +14,12 @@ optimizer_runs = 1
 via_ir = true
 bytecode_hash = "none"
 cbor_metadata = false
-fs_permissions = [{ access = "read-write", path = "./" }]
+fs_permissions = [
+    { access = "read-write", path = "./vectors.json" },
+    { access = "read-write", path = "./deposit.creation.hex" },
+    { access = "read-write", path = "./factory.creation.hex" },
+    { access = "read-write", path = "./factory.runtime.hex" },
+]
 
 [fuzz]
 runs = 1000

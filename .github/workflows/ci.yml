@@ -22,10 +22,14 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --all-targets
+      - uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.5.1
+        with:
+          version: v1.5.1
+      - run: tests/anvil.sh
       - run: cargo build --locked --release
       - run: du -h target/release/payroof | tee -a "$GITHUB_STEP_SUMMARY"
   contracts:
-    name: contracts · fmt · test
+    name: contracts · fmt · lint · Slither · test
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -35,7 +39,14 @@ jobs:
           version: v1.5.1
       - run: forge fmt --check
         working-directory: contracts
-      - run: forge test
+      - run: forge lint --no-cache -D warnings
+        working-directory: contracts
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/slither"
+          "$RUNNER_TEMP/slither/bin/pip" install slither-analyzer==0.11.6
+          PATH="$RUNNER_TEMP/slither/bin:$PATH" script/analyze.sh
+        working-directory: contracts
+      - run: forge test --no-cache
         working-directory: contracts
   docker:
     name: container image (${{ matrix.os }})
@@ -47,6 +58,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: docker build -t payroof:ci .
+      - uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.5.1
+        with:
+          version: v1.5.1
+      - run: tests/anvil.sh --image payroof:ci
       - name: Report size; the built-in healthcheck fails cleanly when nothing listens
         run: |
           docker image ls payroof:ci --format 'payroof:ci {{.Size}}' | tee -a "$GITHUB_STEP_SUMMARY"

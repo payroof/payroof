@@ -13,8 +13,10 @@
 # `max_concurrency` (optional, 1-32, default 8) caps parallel RPC requests while catching up.
 # `retain_minimum` (required, smallest units): a confirmed transfer of at least this much keeps
 # its address for good. Here it is about one US dollar; a low value lets anyone grow the database.
-# `create2_factory` (optional) offers `create2` projects on a chain. No factory is configured
-# for a main network here: the contracts are not audited.
+# `create2_factory` (optional) offers `create2` projects on a chain. The deployed factory
+# remains disabled in this example pending independent audit. Verify it on each chain
+# (docs/contracts.md) before setting the following key inside the applicable [[chains]]:
+# create2_factory = "0x614F5C0e496C08820d5e4db852F812429B8fe333"
 bind = "0.0.0.0:8080"
 origin = "https://api.example.com"
 # Other origins this server is served at, if any; recovery signatures may name them.

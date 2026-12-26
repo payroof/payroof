@@ -9,8 +9,38 @@ A `create2` project receives payments on deposit contracts. The source is in
 [`contracts/`](../contracts): `DepositFactory.sol` creates and sweeps deposits, `Deposit.sol` is one payment address.
 
 > [!CAUTION]
-> **Not audited.** No factory is deployed on any main network by this project, and the example
-> configuration names none. Do not configure a factory on a main network before an external audit.
+> **Not independently audited.** The [internal review](contract-review.md) covers Payroof 0.8.0
+> and Wallet 0.6.0. Deploying the factory does not activate payments. No mainnet factory is
+> enabled by default; complete the [release gates](contract-review.md#release-gates) before use.
+
+## Mainnet deployments
+
+Factory on all five chains: **`0x614F5C0e496C08820d5e4db852F812429B8fe333`**.
+The individual `Deposit` contracts are created on the first funded sweep, not at factory
+deployment. Never send payments to the factory address itself.
+
+| Chain | Chain ID | Deployment block and transaction | Total network fee |
+|---|---:|---|---:|
+| Ethereum | 1 | [26,715,448](https://etherscan.io/tx/0xfe253697220b94d1910ef04f856fbb585c99c5bad6568aedfbd103ae74cb31ed) | 0.000095393177460412 ETH |
+| Base | 8453 | [75,544,044](https://basescan.org/tx/0xf540589b390c23d9374a114a4753bda6a0299e31bbbf3bc7b2b789baea2ccd7a) | 0.000007063088492349 ETH |
+| Polygon | 137 | [99,729,161](https://polygonscan.com/tx/0x8b3f95cf4b81036bf941678959ba639749d50de445bca53623972f7aa7ec6329) | 0.323680656 POL |
+| Arbitrum One | 42161 | [536,908,438](https://arbiscan.io/tx/0x0f131f34c5386eb79e0c3607ed90d149f586a223c1da3de551fdb47826303825) | 0.00002355953256 ETH |
+| BNB Smart Chain | 56 | [141,625,277](https://bscscan.com/tx/0xc01c801936b6a935f2f1047ac6f058a5869e106dc2279db9adf35edf385e3482) | 0.0000586378 BNB |
+
+All five transactions were mined on 26 December 2026 (UTC), with zero native value.
+Fees include Base's L1 data charge. The [deployment manifest](../contracts/deployments.json)
+records transaction hashes, canonical block hashes, the public deployer and fees in wei.
+It contains no credentials. To verify from `contracts/`, set `ETH_RPC_URL` to a trusted
+endpoint and `CHAIN_ID` to the expected decimal ID. No private key is required:
+
+```sh
+script/check-chain.sh "$CHAIN_ID" --recorded
+```
+
+This checks the runtime, deposit creation hash, exact proxy calldata, sender, receipt status,
+inclusion in the recorded block and a deposit prediction against the shared vectors.
+Use a second provider for an independent comparison.
+An explorer link is not a claim of explorer source-code verification.
 
 ## Addresses
 
@@ -23,6 +53,7 @@ address   = keccak256(0xff ++ factory ++ salt ++ keccak256(init code))[12..]
 The merchant, the fee recipient and the fee rate are constructor arguments, so the address commits to
 them: other terms are another address. `namespace` is 32 bytes that the Wallet derives from its seed and
 the account number. `feeRecipient` is the zero address exactly when `feeBps` is 0.
+`depositAddress` and `initCodeHash` reject invalid terms before anyone funds the address.
 
 [`contracts/vectors.json`](../contracts/vectors.json) holds test vectors and
 [`contracts/deposit.creation.hex`](../contracts/deposit.creation.hex) the creation code. Payroof, the Wallet
@@ -35,13 +66,17 @@ because any change to them changes every address.
   empty `receive` accepts plain transfers within 2300 gas. There is no proxy and no `SELFDESTRUCT`.
 - **Sweeping.** `sweep(terms, namespace, asset, indexes)` deploys what is missing, then pays the
   merchant and the fee from every address with money. The zero address means the native coin. It can be repeated and batched. One
-  failing address is reported as `Failed` and does not undo the others.
+  failing address is reported as `Failed` and does not undo the others. Batch probes of
+  undeployed addresses get 100,000 gas and each deposit sweep gets 1,000,000. Retry an
+  expensive index alone to remove those caps. The whole call still needs sufficient gas
+  and a working `balanceOf` for the merchant. Check results and events, not just receipt status.
 - **Who can sweep.** Only the merchant in the terms (`msg.sender`). A deposit obeys only the factory that created it.
   A caller who names itself as the merchant computes another, empty address.
 - **Fees.** `fee = available * feeBps / 10000`, rounded down. `MAX_FEE_BPS` is 500 (5%).
 - **Deferred fees.** If the fee cannot be paid (the recipient reverts, burns gas or is blocked by a token issuer), the
   merchant is paid anyway and the fee is recorded per asset. `available = balance - deferred fee`,
   so it is never charged again and the merchant cannot sweep it. The fee recipient collects it with `claimFees`.
+  Claims are atomic across the requested indexes and do not use the automatic fee gas caps.
 - **`received`** is what the merchant's balance really grew by. It is lower than the sum of `net` for a token that
   charges for transfers.
 
@@ -52,11 +87,11 @@ because any change to them changes every address.
 | The operator redirects payments or raises the fee | The address commits to both. New terms apply to new addresses only, and the Wallet computes and compares every address itself |
 | The operator names a factory that never deploys, or behaves differently | The Wallet accepts only factories it knows. The deploy script uses the [deterministic deployment proxy](https://github.com/Arachnid/deterministic-deployment-proxy), so the factory has one address on every chain and anyone can deploy it there |
 | A stranger forces a merchant's payments together, linking them or mixing in tainted funds | Only the merchant can sweep, and it chooses the addresses |
-| The fee recipient blocks the merchant | Fee payments get at most 50,000 gas for the native coin, copy at most one word of return data, and a failure only defers the fee |
+| The fee recipient blocks the merchant | Automatic fee attempts run in a separate rollback frame bounded to 50,000 gas for native and 200,000 for tokens. Failure defers the fee |
 | The merchant avoids the fee | It can make the fee payment fail, for example with little gas, but the fee is then deferred, not lost |
-| Reentrancy | The fee is recorded as owed before any external call, and a transient lock guards every state-changing function |
+| Reentrancy | The fee is recorded before payout. Transient locks protect the entire factory batch and the deposit. Only the deposit itself can open the fee rollback frame |
 | Tokens that return nothing or `false` | No return data counts as success if the token has code; `false` counts as failure |
-| Tokens that charge for transfers | The payout is what the token delivers; the simulation shows it before signing |
+| Tokens that charge for transfers | The merchant may receive less than `net`, but the exact amount sent must leave the deposit. No-op transfers and extra sender debits are refused |
 | Rebasing tokens | If a balance falls below the deferred fee, nothing is available until it is covered again. Not recommended |
 | A malicious token | It can only affect sweeps of itself. A sweep moves one asset per call |
 
@@ -65,21 +100,49 @@ Known limits:
 - A payment to a deposit of a chain where the factory is not deployed stays there until somebody deploys the factory.
 - The merchant address cannot be changed. If its key is lost, the deposits of the project are lost.
 - A sweep reveals on-chain which deposits belong together, as any consolidation does.
-- The chain must support the Cancun EVM version (transient storage).
+- The chain must support Cancun, including transient storage. The factory constructor exercises the lock.
+- Token issuers can pause or blacklist transfers. Only configure vetted assets with accurate balances and logs.
 - Native coins that arrive through an internal call of another contract are swept like any other, but
   Payroof's scanner does not see them arrive.
 
 ## Development
 
-[Foundry](https://getfoundry.sh) is required.
+[Foundry](https://getfoundry.sh) v1.5.1 selects Solidity 0.8.39 from `foundry.toml`.
+Slither 0.11.6, `jq`, Docker and the pinned Rust toolchain are needed for the full checks.
 
 ```sh
 cd contracts
-forge test                               # unit, fuzz and invariant tests
-forge script script/Vectors.s.sol        # rewrites the shared files after a change
-forge script script/Deploy.s.sol --rpc-url http://127.0.0.1:8545 --broadcast --private-key <key>
+forge fmt --check
+forge lint --no-cache -D warnings
+script/analyze.sh                       # all Slither detectors on src/
+forge test --no-cache                    # unit, fuzz, invariants and artifact consistency
+../tests/anvil.sh --matrix               # isolated local nodes; no key or real RPC
 ```
 
-`Deploy.s.sol` prints the factory address, and does nothing when the factory exists. Put the address into
-`create2_factory` of the chain (see [Configuration](configuration.md)). Payroof compares the factory's
-`DEPOSIT_CODE_HASH` with its own creation code before it offers an address.
+`forge script script/Vectors.s.sol` rewrites the three bytecode files and the vectors. Only run
+it for an intentional, reviewed address change. Update Wallet's embedded bytecode, factory
+address, runtime hash, test fixtures and Payroof's fixtures together.
+
+## Deployment checks
+
+The listed networks do not need another deployment. For a new chain work from `contracts/`.
+Pick **one** chain and a trusted endpoint at a time. Set `CHAIN_ID` and `ETH_RPC_URL`
+explicitly. The read-only check verifies the network, the deployment proxy's code, the constructor
+on the node's EVM, and the predicted address or the actual runtime and deposit hash.
+
+```sh
+script/check-chain.sh "$CHAIN_ID"
+forge script script/Deploy.s.sol --rpc-url "$ETH_RPC_URL"    # simulation only
+```
+
+The deployer only pays gas and has no admin rights. Use a dedicated, minimally funded account.
+If the key is stored in `.env`, keep that file private, outside the Docker context, CI and
+source control. Use `cast wallet import payroof-deployer --interactive` once to enter it at
+a hidden prompt and encrypt it. Do not put a raw key in arguments, shell history, or Payroof's
+environment. A hardware signer is preferable.
+
+After deployment approval, repeat the preflight, run the script with `--account payroof-deployer --broadcast`
+on that endpoint, and wait for finality. Verify with `script/check-chain.sh "$CHAIN_ID" --deployed`
+on a second independent RPC. Record the receipt and publish matching source and compiler settings.
+Rerunning the deployment checks existing code and sends no transaction if it matches.
+Stop on any mismatch; do not substitute a different proxy.

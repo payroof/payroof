@@ -35,6 +35,8 @@ pub struct State {
     pub draining: AtomicBool,
     pub limiter: security::limits::Limiter,
     pub warnings: security::warnings::Warnings,
+    /// A stored factory address is only a candidate until this process checks its code.
+    pub factories: scanner::VerifiedFactories,
     pub disk: storage::Disk,
     pub attempt_timeout: Duration,
 }
@@ -56,6 +58,7 @@ impl State {
             draining: AtomicBool::new(false),
             limiter: Default::default(),
             warnings: Default::default(),
+            factories: Default::default(),
             disk,
             attempt_timeout: ATTEMPT_TIMEOUT,
         }

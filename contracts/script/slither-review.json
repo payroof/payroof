@@ -1,0 +1,7 @@
+{
+  "77ea00045ded7e47debf984fece0bd73d63b80ea94ec2db5cbf511f611d34138": "Deposit.sweep: quotient plus the scaled remainder preserves the floor without overflowing. See testFeeFloorAtUint256Max and both fuzz tests.",
+  "31ccfae6acb7fba536e1fffbf1c54487683d491542b4f0482e0093b7c543aefb": "Deposit.sweep: zero available means no payout, not a condition to unlock a positive balance.",
+  "f0a1ee5d5e4ff61342c4f6e8c01a97f04c8d83852557987d1633617cf1eb4b7f": "Deposit.sweep: skip the fee call when the computed fee rounds to zero.",
+  "427ab86250438169fdea29242ca81f158ae0a24d8a46d04c9700c55f12cb9ca3": "Deposit._send: require the exact token debit to protect older fees. Non-exact sender debits are intentionally unsupported.",
+  "6975f1e1780bb601a38463c500de3accb72fe98bf909846f4036ecde4b42db52": "DepositFactory.sweep: avoid deploying an empty deposit; every positive balance is eligible."
+}

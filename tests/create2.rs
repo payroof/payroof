@@ -14,6 +14,16 @@ fn addresses_match_the_shared_vectors() {
     let vectors: Value = serde_json::from_str(include_str!("../contracts/vectors.json")).unwrap();
     let text = |v: &Value| v.as_str().unwrap().to_owned();
     assert_eq!(
+        text(&vectors["deployed_factory"]).to_ascii_lowercase(),
+        FACTORY
+    );
+    let runtime = ::hex::decode(create2::factory_runtime().strip_prefix("0x").unwrap()).unwrap();
+    assert!(!runtime.is_empty());
+    assert_eq!(
+        hex::encode(&create2::keccak(&runtime)),
+        text(&vectors["factory_runtime_hash"])
+    );
+    assert_eq!(
         hex::encode(&create2::deposit_code_hash()),
         text(&vectors["deposit_code_hash"])
     );
@@ -35,6 +45,53 @@ fn addresses_match_the_shared_vectors() {
         assert_eq!(
             create2::address(&factory, &init, &namespace, index),
             hex::address(&text(&v["address"])).unwrap()
+        );
+    }
+}
+
+#[test]
+fn every_supported_chain_has_a_receipt_for_the_pinned_factory() {
+    let manifest: Value =
+        serde_json::from_str(include_str!("../contracts/deployments.json")).unwrap();
+    let config = payroof::config::Config::load("config/payroof.example.toml").unwrap();
+    let chains = manifest["chains"].as_object().unwrap();
+    assert_eq!(chains.len(), config.chains.len());
+    let factory = hex::address(manifest["factory"].as_str().unwrap()).unwrap();
+    assert_eq!(hex::encode(&factory), FACTORY);
+    assert_ne!(
+        hex::address(manifest["deployer"].as_str().unwrap()).unwrap(),
+        [0; 20]
+    );
+
+    // Recompute the deployment independently from the actual factory creation artifact.
+    let creation = include_str!("../contracts/factory.creation.hex").trim();
+    let mut input = vec![0xff];
+    input.extend(hex::address("0x4e59b44847b379578588920ca78fbf26c0b4956c").unwrap());
+    input.extend(create2::keccak(b"payroof.factory.v1"));
+    input.extend(create2::keccak(
+        &::hex::decode(creation.strip_prefix("0x").unwrap()).unwrap(),
+    ));
+    assert_eq!(create2::keccak(&input)[12..], factory);
+
+    let mut transactions = std::collections::BTreeSet::new();
+    for chain in &config.chains {
+        let id = chain.id.strip_prefix("eip155:").unwrap();
+        let receipt = &chains[id];
+        assert!(receipt["block"].as_u64().unwrap() > 0);
+        for field in ["block_hash", "transaction"] {
+            let hash = hex::fixed::<32>(receipt[field].as_str().unwrap()).unwrap();
+            assert_ne!(hash, [0; 32]);
+            if field == "transaction" {
+                assert!(transactions.insert(hash), "duplicate deployment: {id}");
+            }
+        }
+        assert!(
+            receipt["fee_wei"]
+                .as_str()
+                .unwrap()
+                .parse::<u128>()
+                .unwrap()
+                > 0
         );
     }
 }
@@ -150,6 +207,46 @@ async fn a_new_fee_opens_a_range_and_old_addresses_keep_their_terms() {
 }
 
 #[tokio::test]
+async fn the_getter_and_cached_address_alone_cannot_authorize_new_deposits() {
+    let node = Node::start(31337).await;
+    node.mine(now(), vec![]);
+    let db = Database::new();
+    let mut settings = settings();
+    settings["chains"] = json!([with_factory(chain(CHAIN, &node.url), FACTORY)]);
+    let app = open(settings.clone(), Some(&db.0)).await.unwrap();
+    let token = create2(&app, "shop", 7).await;
+    scan(&app, CHAIN).await;
+    let (status, first) = put(&app, "shop", &token, "A").await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let app = restart(app, settings, &db).await.unwrap();
+    assert_eq!(
+        put(&app, "shop", &token, "B").await.1["error"],
+        "chains_not_ready"
+    );
+    // A wrong runtime still returning the expected hash must not authorize new terms.
+    node.chain.lock().unwrap().factory_code = Some("0x6000".into());
+    node.mine(now(), vec![native(4, &destination(&first, CHAIN), 5000)]);
+    scan(&app, CHAIN).await;
+    assert_eq!(
+        put(&app, "shop", &token, "B").await.1["error"],
+        "chains_not_ready"
+    );
+    assert_eq!(number(&app, "SELECT COUNT(*) FROM transfers").await, 1);
+    node.chain.lock().unwrap().factory_code = None;
+    scan(&app, CHAIN).await;
+    assert_eq!(put(&app, "shop", &token, "B").await.1["index"], 1);
+
+    // Losing the deployment on a running chain revokes it too.
+    node.chain.lock().unwrap().factories.clear();
+    scan(&app, CHAIN).await;
+    assert_eq!(
+        put(&app, "shop", &token, "C").await.1["error"],
+        "chains_not_ready"
+    );
+}
+
+#[tokio::test]
 async fn a_changed_factory_is_used_only_once_verified_and_cannot_be_removed() {
     let node = Node::start(31337).await;
     node.mine(now(), vec![]);
@@ -253,6 +350,7 @@ async fn an_added_chain_saves_its_height_first_and_backfills_across_restarts() {
         .factories
         .insert(FACTORY_2.into());
     let app = restart(app, settings.clone(), &db).await.unwrap();
+    scan(&app, CHAIN).await;
     // Not offered before its height is saved.
     let (_, early) = put(&app, "shop", &token, "OLD").await;
     assert_eq!(early["destinations"], before["destinations"]);
@@ -325,12 +423,14 @@ async fn an_added_chain_saves_its_height_first_and_backfills_across_restarts() {
 
 #[tokio::test]
 async fn a_first_factory_pauses_the_chain_for_a_backfill() {
+    let first = Node::start(31337).await;
+    first.mine(now(), vec![]);
     let node = Node::start(31338).await;
     node.mine(now(), vec![]);
     let db = Database::new();
     let mut settings = settings();
     settings["chains"] = json!([
-        with_factory(chain(CHAIN, "http://127.0.0.1:1"), FACTORY),
+        with_factory(chain(CHAIN, &first.url), FACTORY),
         chain(OTHER_CHAIN, &node.url)
     ]);
     let app = open(settings.clone(), Some(&db.0)).await.unwrap();
@@ -341,6 +441,7 @@ async fn a_first_factory_pauses_the_chain_for_a_backfill() {
 
     settings["chains"][1]["create2_factory"] = json!(FACTORY);
     let app = restart(app, settings, &db).await.unwrap();
+    scan(&app, CHAIN).await;
     scan(&app, OTHER_CHAIN).await;
     let (_, after) = put(&app, "shop", &token, "A").await;
     assert_eq!(after["destinations"].as_array().unwrap().len(), 2);

@@ -24,7 +24,7 @@ use serde_json::json;
 use sqlx::Row;
 use std::{collections::BTreeSet, time::Duration};
 
-pub use start::start;
+pub use start::{VerifiedFactories, start};
 pub use state::ScanState;
 
 /// Most blocks one scan step observes before yielding to the poll loop.

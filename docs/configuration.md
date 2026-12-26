@@ -73,10 +73,13 @@ person and add the hash to `invite_hashes`; each code creates one project, ever.
 
 ## Deposit contracts
 
-`create2` projects are offered on the chains that have a `create2_factory`
-(see [contracts](contracts.md) for deploying it). The contracts are **not audited**: do not
-configure a factory on a main network. Payroof checks the factory's `DEPOSIT_CODE_HASH` on
-chain before using it, and asks again every minute while the check fails.
+`create2` projects are offered on the chains that have a `create2_factory`. The
+[five deployments](contracts.md#mainnet-deployments) use the same address. Deployment is
+separate from activation: **keep it disabled pending independent review**. See the
+[remaining checks](contract-review.md#release-gates). Payroof checks the exact
+factory runtime and the `DEPOSIT_CODE_HASH` getter before offering the chain, including after
+a restart. It repeats this check on the first scan step after a minute. Verification expires
+after twice the longer of a minute and the chain's polling interval.
 
 ```toml
 [create2]
@@ -86,7 +89,9 @@ default_fee_bps = 0       # basis points, at most 500
 
 - A changed fee or factory applies to new addresses only. Addresses already handed out keep
   their terms for good.
-- Until a new factory is verified, the old one stays in use.
+- While a new factory is pending, the old one stays in use **only** if it also passes the current
+  checks. With no matching factory, new `create2` destinations on that chain are withheld.
+  Existing watches are kept. A pending backfill that needs a stored factory waits for verification.
 - A factory cannot be removed from a configured chain once addresses use it. Removing the
   whole chain is allowed.
 

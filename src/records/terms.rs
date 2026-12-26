@@ -81,7 +81,7 @@ fn bytes<const N: usize>(row: &SqliteRow, column: &str) -> anyhow::Result<[u8; N
     Ok(row.get::<Vec<u8>, _>(column).as_slice().try_into()?)
 }
 
-pub(super) fn stored_factory(row: &SqliteRow) -> anyhow::Result<Option<[u8; 20]>> {
+pub(crate) fn stored_factory(row: &SqliteRow) -> anyhow::Result<Option<[u8; 20]>> {
     Ok(row
         .get::<Option<Vec<u8>>, _>("create2_factory")
         .map(|v| v.as_slice().try_into())
@@ -130,7 +130,7 @@ pub struct Offered<'a> {
 /// missed; `create2` also needs a verified factory. In configured order.
 pub async fn offered<'a>(
     db: &mut SqliteConnection,
-    config: &'a Config,
+    app: &'a crate::App,
     create2: bool,
 ) -> anyhow::Result<Vec<Offered<'a>>> {
     let rows = sqlx::query(
@@ -139,12 +139,11 @@ pub async fn offered<'a>(
     .fetch_all(db)
     .await?;
     let mut offered = Vec::new();
-    for chain in &config.chains {
+    for chain in &app.config.chains {
         let Some(row) = rows.iter().find(|r| r.get::<&str, _>("chain") == chain.id) else {
             continue;
         };
-        // A factory that left the configuration is cleared at startup.
-        let factory = stored_factory(row)?;
+        let factory = stored_factory(row)?.filter(|f| app.factories.verified(&chain.id, *f));
         if !create2 || factory.is_some() {
             offered.push(Offered {
                 id: row.get("id"),

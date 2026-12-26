@@ -171,7 +171,7 @@ pub async fn allocate(
     let mut tx = crate::db::write(&app.db).await?;
     let mut project = Project::load(&mut tx, a.project_id).await?;
     let create2 = matches!(project.keys, Keys::Create2 { .. });
-    let offered = records::offered(&mut tx, &app.config, create2).await?;
+    let offered = records::offered(&mut tx, &app, create2).await?;
     if offered.is_empty() {
         return Err(Error::unavailable("chains_not_ready"));
     }

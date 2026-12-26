@@ -11,6 +11,11 @@ static CREATION_CODE: LazyLock<Vec<u8>> = LazyLock::new(|| {
 /// Separates these salts from any other use of the same namespace.
 const SALT_DOMAIN: &[u8] = b"payroof.deposit.v1";
 
+/// The factory has no immutables, proxies or linked libraries: its runtime must match byte for byte.
+pub fn factory_runtime() -> &'static str {
+    include_str!("../../contracts/factory.runtime.hex").trim()
+}
+
 pub fn keccak(data: &[u8]) -> [u8; 32] {
     Keccak256::digest(data).into()
 }

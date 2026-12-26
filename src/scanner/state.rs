@@ -10,7 +10,7 @@ pub struct ScanState {
     pub(super) last_check: Option<Instant>,
     /// `chain_state.healthy` is known to be 1, so idle polls need not write it again.
     pub healthy_marked: bool,
-    /// When an unverified factory is asked again.
+    /// When to check the deployed factory again, including after a successful verification.
     pub(super) verify_after: Option<Instant>,
     /// A block the node reported but could not return yet, and since when.
     pub(super) missing: Option<(i64, Instant)>,

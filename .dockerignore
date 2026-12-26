@@ -5,3 +5,4 @@
 !migrations
 !src
 !contracts/deposit.creation.hex
+!contracts/factory.runtime.hex

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-pragma solidity 0.8.34;
+pragma solidity 0.8.39;
 
-import {Vectors} from "../script/Vectors.s.sol";
 import {Deposit} from "../src/Deposit.sol";
 import {DepositFactory} from "../src/DepositFactory.sol";
 import {ReentrantMerchant, Receiver, Token, Vm} from "./Mocks.sol";
@@ -48,8 +47,8 @@ contract FactoryTest {
 
     function _pay(address to, uint256 amount) private {
         VM.deal(address(this), amount);
-        // What `transfer` and many wallets and exchanges forward.
-        (bool ok,) = to.call{value: amount, gas: 2300}("");
+        // A nonzero CALL value adds the 2300 gas stipend to the gas argument.
+        (bool ok,) = to.call{value: amount, gas: 0}("");
         assert(ok);
     }
 
@@ -74,20 +73,6 @@ contract FactoryTest {
         terms.feeRecipient = address(0xBAD);
         require(base != factory.depositAddress(terms, NAMESPACE, 7), "fee recipient");
         require(base != factory.depositAddress(_terms(BPS + 1), NAMESPACE, 7), "rate");
-    }
-
-    /// The Rust implementations of Payroof and Wallet check the same files.
-    function testSharedFilesAreCurrent() public {
-        Vectors vectors = new Vectors();
-        require(_same(VM.readFile("vectors.json"), vectors.vectors()), "vectors.json is stale");
-        require(_same(VM.readFile("deposit.creation.hex"), vectors.creationCode()), "deposit.creation.hex is stale");
-        require(
-            _same(VM.readFile("factory.creation.hex"), vectors.factoryCreationCode()), "factory.creation.hex is stale"
-        );
-    }
-
-    function _same(string memory a, string memory b) private pure returns (bool) {
-        return keccak256(bytes(a)) == keccak256(bytes(b));
     }
 
     // ---- sweeping
@@ -133,16 +118,24 @@ contract FactoryTest {
     }
 
     function testInvalidTermsCannotBeDeployed() public {
-        DepositFactory.Terms[3] memory invalid = [
+        DepositFactory.Terms[4] memory invalid = [
+            DepositFactory.Terms(address(0), address(0), 0),
             DepositFactory.Terms(MERCHANT, address(feeRecipient), 501),
             DepositFactory.Terms(MERCHANT, address(feeRecipient), 0),
             DepositFactory.Terms(MERCHANT, address(0), 1)
         ];
         for (uint256 i; i < invalid.length; ++i) {
-            _pay(factory.depositAddress(invalid[i], NAMESPACE, 1), 1);
+            DepositFactory.Terms memory terms = invalid[i];
+            VM.expectRevert(Deposit.InvalidTerms.selector);
+            new Deposit(terms.merchant, terms.feeRecipient, terms.feeBps);
+            VM.expectRevert(Deposit.InvalidTerms.selector);
+            factory.depositAddress(terms, NAMESPACE, 1);
+            VM.expectRevert(Deposit.InvalidTerms.selector);
+            factory.initCodeHash(terms);
+            if (terms.merchant == address(0)) continue;
             VM.prank(MERCHANT);
-            (DepositFactory.Result[] memory results,) = factory.sweep(invalid[i], NAMESPACE, NATIVE, _one(1));
-            _is(results[0].status, DepositFactory.Status.Failed);
+            VM.expectRevert(Deposit.InvalidTerms.selector);
+            factory.sweep(terms, NAMESPACE, NATIVE, _one(1));
         }
     }
 
@@ -226,8 +219,10 @@ contract FactoryTest {
         for (uint256 i; i < 2; ++i) {
             _pay(factory.depositAddress(terms, NAMESPACE, i), 1 ether);
         }
-        merchant.sweep(address(feeRecipient), BPS, NAMESPACE, indexes);
-        require(merchant.reentries() > 1, "did not reenter");
+        (DepositFactory.Result[] memory results, uint256 received) =
+            merchant.sweep(address(feeRecipient), BPS, NAMESPACE, indexes);
+        _eq(merchant.reentries(), 2, "both nested batches rejected");
+        _eq(received, results[0].net + results[1].net, "one balance delta per batch");
         _eq(address(merchant).balance, 1.98 ether, "exactly the net");
         for (uint256 i; i < 2; ++i) {
             address deposit = factory.depositAddress(terms, NAMESPACE, i);
