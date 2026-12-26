@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-pragma solidity 0.8.39;
+pragma solidity 0.9.0;
 
 /// The two ERC-20 functions a deposit uses.
 interface IERC20 {

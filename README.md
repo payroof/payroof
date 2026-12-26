@@ -6,7 +6,7 @@
   <a href="https://github.com/payroof/payroof/actions/workflows/ci.yml"><img src="https://github.com/payroof/payroof/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://crates.io/crates/payroof"><img src="https://img.shields.io/crates/v/payroof.svg" alt="crates.io"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License: MIT OR Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/version-0.8.0-informational" alt="Version 0.8.0">
+  <img src="https://img.shields.io/badge/version-0.9.0-informational" alt="Version 0.9.0">
 </p>
 
 **Accept crypto payments on EVM chains without ever handing over a spending key.**
@@ -114,7 +114,7 @@ Events of one transfer arrive in order; a dead receiver cannot delay another. Se
 |---|---|
 | Homebrew | `brew install payroof/tap/payroof` |
 | Cargo | `cargo install payroof` |
-| Docker | `docker pull ghcr.io/payroof/payroof:0.8.0` (see [`compose.yaml`](compose.yaml)) |
+| Docker | `docker pull ghcr.io/payroof/payroof:0.9.0` (see [`compose.yaml`](compose.yaml)) |
 | Binaries | [GitHub Releases](https://github.com/payroof/payroof/releases) |
 
 ## Quick start

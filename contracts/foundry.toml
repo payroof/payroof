@@ -1,19 +1,19 @@
 # Everything that changes the bytecode is pinned: the deposit init code is part of every
-# CREATE2 address, so a different compiler or setting would mean different addresses.
+# CREATE2 address. Keep the compiler version in CBOR without embedding a source hash.
 [profile.default]
 src = "src"
 test = "test"
 script = "script"
 out = "out"
 libs = []
-solc_version = "0.8.39"
+solc_version = "0.9.0"
 evm_version = "cancun"
 optimizer = true
 # Every first sweep deploys a deposit: small code matters more than cheap calls.
 optimizer_runs = 1
 via_ir = true
 bytecode_hash = "none"
-cbor_metadata = false
+cbor_metadata = true
 fs_permissions = [
     { access = "read-write", path = "./vectors.json" },
     { access = "read-write", path = "./deposit.creation.hex" },

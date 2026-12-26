@@ -3,6 +3,16 @@
 All notable changes to this project are documented in this file. The format is based
 on Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [0.9.0] - 2026-12-26
+
+### Breaking
+
+- Use only the Solidity 0.9.0 deployment with Wallet 0.7.0. Both compiled contracts include
+  the compiler version in their CBOR trailer. See [current deployments](docs/contracts.md#mainnet-deployments).
+- Share the bounded ERC-20 balance probe between deposits and merchant accounting.
+  A missing or truncated merchant balance now reverts with `BalanceUnavailable()`.
+  The payout and fee rules are unchanged.
+
 ## [0.8.0] - 2026-12-26
 
 ### Added

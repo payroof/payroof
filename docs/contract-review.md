@@ -18,13 +18,13 @@ mechanism or emergency withdrawal. A bad address cannot be fixed by the deployer
 
 | Item | Reviewed value |
 |---|---|
-| Solidity | `0.8.39+commit.ce47f2c8` (stable 0.8.x), Cancun, via IR, optimizer runs 1, no metadata trailer |
-| Deployed factory | `0x614F5C0e496C08820d5e4db852F812429B8fe333` |
-| Factory runtime Keccak-256 | `0x278f4f53a94372f9d01f6d82754773e69e6c063a9c66f6d0cdbe4061322e7bc8` |
-| Deposit creation Keccak-256, without terms | `0x144a0b561147ccc9fb52fbc446ae89409e07c740f583760acb32842b8572be10` |
-| Runtime size | Deposit 1,902 bytes; factory 5,178 bytes |
+| Solidity | `0.9.0+commit.e1c1dafd`, Cancun, via IR, optimizer runs 1, compiler-only CBOR trailer |
+| Deployed factory | `0x8761e36e97d902EdAd5c0766558109B66aAA63E8` |
+| Factory runtime Keccak-256 | `0x09ba931ce29f5bfa310264a50952b123b9f51223c94d4e04d3b283caa25f4ae5` |
+| Deposit creation Keccak-256, without terms | `0x6cdd5190f04b482f47b0aba6415b8d7736d94b1e2bf2693c0033ef30349fbd2c` |
+| Runtime size | Deposit 1,915 bytes; factory 5,138 bytes |
 
-**Supported pair:** Payroof 0.8.0 and Wallet 0.6.0. Only this contract build is supported;
+**Supported pair:** Payroof 0.9.0 and Wallet 0.7.0. Only this contract build is supported;
 there is no backward compatibility or migration mode. The example configuration does not
 enable any mainnet factory.
 
@@ -40,7 +40,7 @@ enable any mainnet factory.
 
 ## Static checks
 
-Forge v1.5.1 resolved only 0.8.39; formatting and `forge lint --no-cache -D warnings` passed.
+Forge v1.5.1 resolved only 0.9.0; formatting and `forge lint --no-cache -D warnings` passed.
 There is one scoped Forge lint annotation for the quotient/remainder formula. Forge also emits
 advisory style, gas and file-cheatcode notes. Foundry file access is limited to the four generated files.
 
@@ -63,8 +63,8 @@ Do not refresh fingerprints without reviewing changed expressions and tests.
 
 Check the upstream [version registry](https://github.com/argotorg/solidity/blob/develop/docs/bugs_by_version.json)
 and [compiler errata](https://github.com/argotorg/solidity/blob/develop/docs/bugs.json) again
-at release. The legacy ABI decoder issue is outside the selected IR pipeline. The nested
-subassembly offset and Yul store-elimination advisories warrant review with these settings.
+at release. The nested subassembly offset and Yul store-elimination advisories warrant
+review with these settings.
 `type(...).runtimeCode` is used by scripts/tests, not the deployed contracts. The checked-in
 bytecode was compared with compiler artifacts and the factory runtime returned by Anvil. This
 is regression evidence for this build, not a general exclusion of optimizer bugs.
@@ -84,9 +84,10 @@ These simulations are not a live test of funded ERC-20 transfers or proof of iss
 
 ## Local evidence
 
-- 27 Foundry tests, including two 1,000-run fuzz tests and 256 invariant sequences
+- 28 Foundry tests, including three 1,000-run fuzz tests and 256 invariant sequences
   of 64 calls each (16,384 calls, no handler reverts). Conservation and fee coverage are
-  checked after randomized payments, payout failures, claims and sweeps.
+  checked after randomized payments, payout failures, claims and sweeps. The factory's
+  packed constructor words are compared with standard ABI encoding across randomized terms.
 - Payroof on macOS, Rust 1.100.1: all-target tests, the deployment manifest check, formatting
   and Clippy passed. The one opt-in Docker test was run separately and passed.
 - [Docker Anvil matrix](../tests/anvil.sh): deterministic deployment and a zero-transaction

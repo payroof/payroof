@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-pragma solidity 0.8.39;
+pragma solidity 0.9.0;
 
 import {Deposit} from "../src/Deposit.sol";
 import {DepositFactory} from "../src/DepositFactory.sol";
@@ -73,6 +73,15 @@ contract FactoryTest {
         terms.feeRecipient = address(0xBAD);
         require(base != factory.depositAddress(terms, NAMESPACE, 7), "fee recipient");
         require(base != factory.depositAddress(_terms(BPS + 1), NAMESPACE, 7), "rate");
+    }
+
+    function testFuzzInitCodeUsesFullConstructorWords(address merchant, address recipient, uint16 rate) public view {
+        VM.assume(merchant != address(0) && recipient != address(0));
+        uint256 bps = uint256(rate) % 501;
+        if (bps == 0) recipient = address(0);
+        DepositFactory.Terms memory terms = DepositFactory.Terms(merchant, recipient, bps);
+        bytes32 expected = keccak256(bytes.concat(type(Deposit).creationCode, abi.encode(merchant, recipient, bps)));
+        require(factory.initCodeHash(terms) == expected, "constructor encoding");
     }
 
     // ---- sweeping

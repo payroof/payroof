@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-pragma solidity 0.8.39;
+pragma solidity 0.9.0;
 
 import {DepositFactory} from "../src/DepositFactory.sol";
 import {SweepGuard} from "../src/Deposit.sol";

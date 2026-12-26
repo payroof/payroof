@@ -1,36 +1,36 @@
 {
-  "factory": "0x614F5C0e496C08820d5e4db852F812429B8fe333",
+  "factory": "0x8761e36e97d902EdAd5c0766558109B66aAA63E8",
   "deployer": "0x30F5408CdA0d6910C81B2F424DF129B7DF31A144",
   "chains": {
     "1": {
-      "transaction": "0xfe253697220b94d1910ef04f856fbb585c99c5bad6568aedfbd103ae74cb31ed",
-      "block": 26715448,
-      "block_hash": "0x16e34ac2af7123df2c3292b94d837ee93446e551d09456ee2991054b029fd0ff",
-      "fee_wei": "95393177460412"
+      "transaction": "0xef085db0f6483c4bcab09c9449f7988166e6b3bd44f316e3ae2153f4ec39c668",
+      "block": 26716050,
+      "block_hash": "0xabd1c9f68959fdda0f2dd5763828c6c27b33603fa4f984348f8c9c569cc6ee8b",
+      "fee_wei": "98244501518975"
     },
     "8453": {
-      "transaction": "0xf540589b390c23d9374a114a4753bda6a0299e31bbbf3bc7b2b789baea2ccd7a",
-      "block": 75544044,
-      "block_hash": "0xdcedc27f8b95099e5696535d1b6e28ebe467c7250f4fe79ecd054332119d857b",
-      "fee_wei": "7063088492349"
+      "transaction": "0x4b3d7b8385c3012a6eaa67dbdd39a99abede897dbe4d8b47fa13f998a8087feb",
+      "block": 75581073,
+      "block_hash": "0x241df490fba0d716bf992d871ea9f76b1e74b2ce2545623f40de2c3047d29d19",
+      "fee_wei": "7009068499856"
     },
     "137": {
-      "transaction": "0x8b3f95cf4b81036bf941678959ba639749d50de445bca53623972f7aa7ec6329",
-      "block": 99729161,
-      "block_hash": "0xe0c099b3ef7dbdf116e94ea9594fa44ee35d4c7ce23122365dfbe643f629506b",
-      "fee_wei": "323680656000000000"
+      "transaction": "0xd651ffab55e95ca06f3cba748b028d3932834edcccf8ab24df413389ec6b7035",
+      "block": 99734023,
+      "block_hash": "0x52539c21e7eebec227a274e8c91d4b0b71c03feb1a193b964b3cd599ca15e032",
+      "fee_wei": "321270348000000000"
     },
     "42161": {
-      "transaction": "0x0f131f34c5386eb79e0c3607ed90d149f586a223c1da3de551fdb47826303825",
-      "block": 536908438,
-      "block_hash": "0xc6cac378a9db1c01ceb04b20dac3d5dbf7caac44033a52b2c0af7eee9d5d9c32",
-      "fee_wei": "23559532560000"
+      "transaction": "0x33c0a9a19dbffcd823030d03077be724c8d7ed760195f242e8924f4cfe2d3fbf",
+      "block": 536931966,
+      "block_hash": "0xc4813dc08868e028919f0120ed0701b099f6fa702eb86f0548ba40891195c5a7",
+      "fee_wei": "23372875316000"
     },
     "56": {
-      "transaction": "0xc01c801936b6a935f2f1047ac6f058a5869e106dc2279db9adf35edf385e3482",
-      "block": 141625277,
-      "block_hash": "0x2cadedc1a1e29b1d3cb32bf185f535e6472430e4dfd145ddbc5b640c2c3fe37b",
-      "fee_wei": "58637800000000"
+      "transaction": "0xf12c441ea301bd4d10425069cd660943b4db492a72fbece029e1cdfb38f3ef36",
+      "block": 141641541,
+      "block_hash": "0xca1508d213906d775112ca54df0623e0313f4bfe83e3227f8c532f5f1885d551",
+      "fee_wei": "58201150000000"
     }
   }
 }

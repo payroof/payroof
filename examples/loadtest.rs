@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 
 const USAGE: &str = "usage: loadtest seed <db> <unpaid> <permanent> | loadtest run <db>";
 const CHAINS: [&str; 2] = ["eip155:31337", "eip155:31338"];
-const FACTORY: &str = "0x614f5c0e496c08820d5e4db852f812429b8fe333";
+const FACTORY: &str = "0x8761e36e97d902edad5c0766558109b66aaa63e8";
 const MERCHANT: &str = "0x4444444444444444444444444444444444444444";
 /// Projects besides the one the measurements use.
 const PROJECTS: u64 = 200;

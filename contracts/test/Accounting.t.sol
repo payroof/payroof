@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-pragma solidity 0.8.39;
+pragma solidity 0.9.0;
 
 import {Deposit} from "../src/Deposit.sol";
 import {DepositFactory} from "../src/DepositFactory.sol";
@@ -274,8 +274,12 @@ contract AccountingTest {
             token.setBalanceMode(MERCHANT, modes[i]);
             bytes memory data = abi.encodeCall(factory.sweep, (terms, NAMESPACE, address(token), _pair(0, 1)));
             VM.prank(MERCHANT);
-            (bool ok,) = address(factory).call(data);
+            (bool ok, bytes memory reason) = address(factory).call(data);
             require(!ok, "merchant balance read accepted");
+            require(
+                keccak256(reason) == keccak256(abi.encodeWithSelector(DepositFactory.BalanceUnavailable.selector)),
+                "expected a merchant balance error"
+            );
             require(first.code.length == 0 && second.code.length == 0, "deployments not rolled back");
             require(token.balances(first) == 2_000 && token.balances(second) == 2_000, "payments not rolled back");
             require(token.balances(MERCHANT) == 0 && token.balances(FEE_RECIPIENT) == 0, "payouts not rolled back");

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-pragma solidity 0.8.39;
+pragma solidity 0.9.0;
 
 import {Deposit, IERC20, SweepGuard, validateTerms} from "./Deposit.sol";
 
@@ -45,6 +45,7 @@ contract DepositFactory is SweepGuard {
 
     error NotMerchant();
     error NotFeeRecipient();
+    error BalanceUnavailable();
 
     /// Exercise EIP-1153 at deployment, not for the first time after a deposit has been funded.
     constructor() nonReentrant {}
@@ -76,7 +77,7 @@ contract DepositFactory is SweepGuard {
         bytes memory initCode = _initCode(terms);
         bytes32 codeHash = keccak256(initCode);
         results = new Result[](indexes.length);
-        uint256 before = _balance(asset, msg.sender);
+        uint256 before = _merchantBalance(asset);
         for (uint256 i; i < indexes.length; ++i) {
             bytes32 depositSalt = salt(namespace, indexes[i]);
             address deposit = _address(depositSalt, codeHash);
@@ -99,7 +100,7 @@ contract DepositFactory is SweepGuard {
             }
             results[i] = _sweep(deposit, asset, indexes.length > 1);
         }
-        uint256 afterwards = _balance(asset, msg.sender);
+        uint256 afterwards = _merchantBalance(asset);
         received = afterwards > before ? afterwards - before : 0;
     }
 
@@ -128,12 +129,15 @@ contract DepositFactory is SweepGuard {
 
     /// Limit the return copy to one word. A Solidity ABI decoding failure in a try block
     /// would bypass its catch and revert an otherwise successful batch.
-    function _probe(address asset, address deposit, bool batch) private view returns (bool ok, uint256 amount) {
-        if (asset == address(0)) return (true, deposit.balance);
-        bytes memory data = abi.encodeCall(IERC20.balanceOf, (deposit));
+    function _probe(address asset, address account, bool batch) private view returns (bool ok, uint256 amount) {
+        if (asset == address(0)) return (true, account.balance);
+        bytes4 selector = IERC20.balanceOf.selector;
         uint256 limit = batch ? BATCH_PROBE_GAS : gasleft();
         assembly ("memory-safe") {
-            ok := staticcall(limit, asset, add(data, 32), mload(data), 0, 32)
+            // The selector and one ABI word fit in scratch memory. Clear any dirty address bits.
+            mstore(0, selector)
+            mstore(4, and(account, 0xffffffffffffffffffffffffffffffffffffffff))
+            ok := staticcall(limit, asset, 0, 36, 0, 32)
             ok := and(ok, gt(returndatasize(), 31))
             amount := mload(0)
         }
@@ -152,8 +156,13 @@ contract DepositFactory is SweepGuard {
 
     function _initCode(Terms calldata terms) private pure returns (bytes memory) {
         validateTerms(terms.merchant, terms.feeRecipient, terms.feeBps);
-        return
-            abi.encodePacked(type(Deposit).creationCode, abi.encode(terms.merchant, terms.feeRecipient, terms.feeBps));
+        // Constructor arguments must each occupy one full ABI word, even in packed output.
+        return abi.encodePacked(
+            type(Deposit).creationCode,
+            uint256(uint160(terms.merchant)),
+            uint256(uint160(terms.feeRecipient)),
+            terms.feeBps
+        );
     }
 
     function _address(bytes32 depositSalt, bytes32 codeHash) private view returns (address) {
@@ -161,7 +170,10 @@ contract DepositFactory is SweepGuard {
             address(uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), address(this), depositSalt, codeHash)))));
     }
 
-    function _balance(address asset, address account) private view returns (uint256) {
-        return asset == address(0) ? account.balance : IERC20(asset).balanceOf(account);
+    /// Without both merchant balance reads the batch cannot report a reliable receipt.
+    function _merchantBalance(address asset) private view returns (uint256 amount) {
+        bool ok;
+        (ok, amount) = _probe(asset, msg.sender, false);
+        if (!ok) revert BalanceUnavailable();
     }
 }
