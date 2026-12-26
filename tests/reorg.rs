@@ -26,7 +26,7 @@ async fn a_payment_mined_again_after_the_deadline_finds_its_address_and_keeps_it
     let (app, token, node, db, settings) = setup().await;
     node.mine(now() - 300, vec![]);
     scan(&app, CHAIN).await;
-    let (_, body) = put(&app, "shop", &token, "ORDER").await;
+    let (_, body) = put(&app, &token, "ORDER").await;
     let address = destination(&body, CHAIN);
     node.mine(now() - 200, vec![native(1, &address, 5000)]);
     scan(&app, CHAIN).await;
@@ -65,7 +65,7 @@ async fn an_orphaned_transfer_goes_after_a_day_and_the_kept_blocks() {
     let (app, token, node, _db, _) = setup().await;
     node.mine(now(), vec![]);
     scan(&app, CHAIN).await;
-    let (_, body) = put(&app, "shop", &token, "ORDER").await;
+    let (_, body) = put(&app, &token, "ORDER").await;
     node.mine(now(), vec![native(1, &destination(&body, CHAIN), 5000)]);
     scan(&app, CHAIN).await;
     node.drop_from(2);
@@ -88,7 +88,7 @@ async fn a_token_payment_that_moves_to_another_log_index_keeps_its_id() {
     let (app, token_, node, _db, _) = setup().await;
     node.mine(now(), vec![]);
     scan(&app, CHAIN).await;
-    let (_, body) = put(&app, "shop", &token_, "ORDER").await;
+    let (_, body) = put(&app, &token_, "ORDER").await;
     let address = destination(&body, CHAIN);
     node.mine(now(), vec![token(1, &address, 5000, 3)]);
     scan(&app, CHAIN).await;

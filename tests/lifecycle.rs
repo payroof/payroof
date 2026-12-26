@@ -49,7 +49,7 @@ async fn repeated_and_parallel_puts_return_one_record() {
     let app = open(settings(), Some(&db.0)).await.unwrap();
     ready(&app).await;
     let token = bip32(&app, "shop", 1).await;
-    let calls = (0..16).map(|_| put(&app, "shop", &token, "ORDER-1"));
+    let calls = (0..16).map(|_| put(&app, &token, "ORDER-1"));
     let answers = futures_util::future::join_all(calls).await;
     let created = answers
         .iter()
@@ -65,7 +65,7 @@ async fn repeated_and_parallel_puts_return_one_record() {
     assert_eq!(records(&app).await, 1);
     assert_eq!(number(&app, "SELECT COUNT(*) FROM watched").await, 1);
     counters_match(&app).await;
-    assert_eq!(put(&app, "shop", &token, "ORDER-2").await.1["index"], 1);
+    assert_eq!(put(&app, &token, "ORDER-2").await.1["index"], 1);
 }
 
 #[tokio::test]
@@ -73,16 +73,16 @@ async fn a_repeat_extends_the_watch_and_never_shortens_it() {
     let app = app(settings()).await;
     ready(&app).await;
     let token = bip32(&app, "shop", 1).await;
-    put(&app, "shop", &token, "ORDER").await;
+    put(&app, &token, "ORDER").await;
     let week = 7 * 86_400;
     let read = "SELECT watch_until FROM addresses";
 
     watch_until(&app, "ORDER", 60).await;
-    put(&app, "shop", &token, "ORDER").await;
+    put(&app, &token, "ORDER").await;
     assert!(number(&app, read).await >= now() + week - 5);
 
     let later = watch_until(&app, "ORDER", 3 * week).await;
-    put(&app, "shop", &token, "ORDER").await;
+    put(&app, &token, "ORDER").await;
     assert_eq!(number(&app, read).await, later);
 }
 
@@ -92,7 +92,7 @@ async fn an_expired_record_is_deleted_once_the_chain_moved_past_it_and_gets_a_ne
     let node = &nodes[0];
     node.mine(now() - 100, vec![]);
     scan(&app, CHAIN).await;
-    let (_, first) = put(&app, "shop", &token, "ORDER").await;
+    let (_, first) = put(&app, &token, "ORDER").await;
     let until = watch_until(&app, "ORDER", -50).await;
 
     assert_eq!(lifecycle::expire(&app).await.unwrap(), 1);
@@ -110,7 +110,7 @@ async fn an_expired_record_is_deleted_once_the_chain_moved_past_it_and_gets_a_ne
     assert_eq!(number(&app, "SELECT COUNT(*) FROM watched").await, 0);
     counters_match(&app).await;
 
-    let (status, again) = put(&app, "shop", &token, "ORDER").await;
+    let (status, again) = put(&app, &token, "ORDER").await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(again["index"], 1);
     assert_ne!(again["destinations"], first["destinations"]);
@@ -125,11 +125,11 @@ async fn a_put_takes_an_expired_record_back() {
     let app = app(settings()).await;
     ready(&app).await;
     let token = bip32(&app, "shop", 1).await;
-    put(&app, "shop", &token, "ORDER").await;
+    put(&app, &token, "ORDER").await;
     watch_until(&app, "ORDER", -1).await;
     lifecycle::expire(&app).await.unwrap();
     assert_eq!(number(&app, "SELECT unpaid FROM projects").await, 0);
-    let (status, body) = put(&app, "shop", &token, "ORDER").await;
+    let (status, body) = put(&app, &token, "ORDER").await;
     assert_eq!((status, body["index"].as_i64()), (StatusCode::OK, Some(0)));
     assert_eq!(number(&app, "SELECT unpaid FROM projects").await, 1);
     counters_match(&app).await;
@@ -142,7 +142,7 @@ async fn one_lagging_or_stopped_chain_holds_every_deletion_back() {
     nodes[1].mine(now() - 100, vec![]);
     scan(&app, CHAIN).await;
     scan(&app, OTHER_CHAIN).await;
-    put(&app, "shop", &token, "ORDER").await;
+    put(&app, &token, "ORDER").await;
     let until = watch_until(&app, "ORDER", -50).await;
     for time in [until + 10, until + 20] {
         nodes[0].mine(time, vec![]);
@@ -173,8 +173,8 @@ async fn a_confirmed_payment_keeps_the_address_and_smaller_ones_do_not() {
     let node = &nodes[0];
     node.mine(now() - 100, vec![]);
     scan(&app, CHAIN).await;
-    let (_, paid) = put(&app, "shop", &token, "PAID").await;
-    let (_, small) = put(&app, "shop", &token, "SMALL").await;
+    let (_, paid) = put(&app, &token, "PAID").await;
+    let (_, small) = put(&app, &token, "SMALL").await;
     node.mine(
         now() - 90,
         vec![
@@ -187,7 +187,7 @@ async fn a_confirmed_payment_keeps_the_address_and_smaller_ones_do_not() {
     counters_match(&app).await;
     assert_eq!(number(&app, "SELECT permanent FROM projects").await, 1);
     assert_eq!(number(&app, "SELECT COUNT(*) FROM paid_addresses").await, 1);
-    let (status, body) = put(&app, "shop", &token, "PAID").await;
+    let (status, body) = put(&app, &token, "PAID").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body["watch_until"].is_null(), "{body}");
 
@@ -237,8 +237,7 @@ async fn limited(addresses: serde_json::Value, projects: serde_json::Value) -> p
 }
 
 async fn status(app: &payroof::App, token: &str, reference: &str) -> (StatusCode, String) {
-    let project = if token.is_empty() { "" } else { "shop" };
-    let (status, body) = put(app, project, token, reference).await;
+    let (status, body) = put(app, token, reference).await;
     (
         status,
         body["error"].as_str().unwrap_or_default().to_owned(),
@@ -262,15 +261,21 @@ async fn the_quota_grows_with_permanent_addresses_and_expired_ones_free_it() {
     // Taken back above the quota: it was counted before.
     assert_eq!(status(&app, &token, "A").await.0, StatusCode::OK);
     assert_eq!(status(&app, &token, "D").await, refused);
-    let (_, view) = get(&app, "/v1/projects/shop", &token).await;
-    assert_eq!(view["quota"], json!({"unpaid":3,"limit":2,"permanent":0}));
+    let (_, view) = get(&app, "/v1/project", &token).await;
+    assert_eq!(
+        view["quota"],
+        json!({"unpaid":3,"unpaid_limit":2,"permanent":0})
+    );
 
     let mut connection = app.db.acquire().await.unwrap();
     payroof::records::keep(&mut connection, 1, 1).await.unwrap();
     drop(connection);
     assert!(status(&app, &token, "D").await.0.is_success());
-    let (_, view) = get(&app, "/v1/projects/shop", &token).await;
-    assert_eq!(view["quota"], json!({"unpaid":3,"limit":5,"permanent":1}));
+    let (_, view) = get(&app, "/v1/project", &token).await;
+    assert_eq!(
+        view["quota"],
+        json!({"unpaid":3,"unpaid_limit":5,"permanent":1})
+    );
     counters_match(&app).await;
 }
 
@@ -308,16 +313,10 @@ async fn the_server_reserve_is_kept_for_proven_and_trusted_projects_and_counts_e
     watch_until(&app, "A", -1).await;
     lifecycle::expire(&app).await.unwrap();
     assert_eq!(status(&app, &untrusted, "D").await, full);
+    assert_eq!(put(&app, &trusted, "A").await.0, StatusCode::CREATED);
+    assert_eq!(put(&app, &trusted, "B").await.0, StatusCode::CREATED);
     assert_eq!(
-        put(&app, "other", &trusted, "A").await.0,
-        StatusCode::CREATED
-    );
-    assert_eq!(
-        put(&app, "other", &trusted, "B").await.0,
-        StatusCode::CREATED
-    );
-    assert_eq!(
-        put(&app, "other", &trusted, "C").await.1["error"],
+        put(&app, &trusted, "C").await.1["error"],
         "address_capacity",
         "the whole server is full"
     );
@@ -337,11 +336,11 @@ async fn new_addresses_are_rate_limited_over_all_projects_and_repeats_are_not() 
     ready(&app).await;
     let a = bip32(&app, "shop", 1).await;
     let b = bip32(&app, "other", 2).await;
-    assert!(put(&app, "shop", &a, "A").await.0.is_success());
-    assert!(put(&app, "other", &b, "A").await.0.is_success());
-    let (status, body) = put(&app, "shop", &a, "B").await;
+    assert!(put(&app, &a, "A").await.0.is_success());
+    assert!(put(&app, &b, "A").await.0.is_success());
+    let (status, body) = put(&app, &a, "B").await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
-    assert_eq!(put(&app, "shop", &a, "A").await.0, StatusCode::OK);
+    assert_eq!(put(&app, &a, "A").await.0, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -352,14 +351,14 @@ async fn low_disk_space_stops_new_addresses_and_projects_but_not_repeats() {
     let app = open(settings.clone(), Some(&db.0)).await.unwrap();
     ready(&app).await;
     let token = bip32(&app, "shop", 1).await;
-    assert!(put(&app, "shop", &token, "A").await.0.is_success());
+    assert!(put(&app, &token, "A").await.0.is_success());
 
     settings["addresses"] = json!({"min_free_bytes": u64::MAX});
     let full = std::sync::Arc::new(state(app.db.clone(), parse(settings)));
-    let (status, body) = put(&full, "shop", &token, "B").await;
+    let (status, body) = put(&full, &token, "B").await;
     assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
     assert_eq!(body["error"], "storage_low");
-    assert_eq!(put(&full, "shop", &token, "A").await.0, StatusCode::OK);
+    assert_eq!(put(&full, &token, "A").await.0, StatusCode::OK);
     assert_eq!(records(&full).await, 1);
 }
 
@@ -367,7 +366,7 @@ async fn low_disk_space_stops_new_addresses_and_projects_but_not_repeats() {
 async fn nothing_is_offered_before_a_start_height_is_saved() {
     let app = app(settings()).await;
     let token = bip32(&app, "shop", 1).await;
-    let (status, body) = put(&app, "shop", &token, "A").await;
+    let (status, body) = put(&app, &token, "A").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"], "chains_not_ready");
     assert_eq!(records(&app).await, 0);
@@ -379,7 +378,7 @@ async fn exhausted_indexes_are_refused() {
     ready(&app).await;
     let token = bip32(&app, "shop", 1).await;
     run(&app, "UPDATE projects SET next_address_index=2147483648").await;
-    let (status, body) = put(&app, "shop", &token, "A").await;
+    let (status, body) = put(&app, &token, "A").await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["error"], "derivation_exhausted");
 }

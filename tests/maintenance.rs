@@ -13,7 +13,7 @@ async fn seeded() -> App {
     let app = app(settings()).await;
     ready(&app).await;
     let token = bip32(&app, "shop", 1).await;
-    put(&app, "shop", &token, "ORDER-1").await;
+    put(&app, &token, "ORDER-1").await;
     app
 }
 
@@ -242,7 +242,7 @@ async fn the_report_shows_counts_the_oldest_expired_and_the_slowest_chain() {
     ready(&app).await;
     let token = bip32(&app, "shop", 1).await;
     for reference in ["a", "b", "c"] {
-        put(&app, "shop", &token, reference).await;
+        put(&app, &token, reference).await;
     }
     sqlx::query("UPDATE addresses SET watch_until=? WHERE reference<>'c'")
         .bind(now() - 100)

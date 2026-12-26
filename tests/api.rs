@@ -15,6 +15,7 @@ use payroof::{
     time::now,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
 async fn request(app: &App, method: &str, path: &str, token: &str) -> (StatusCode, Value) {
@@ -43,7 +44,7 @@ async fn access_path(app: &App, token: &str) -> String {
         .fetch_one(&app.db)
         .await
         .unwrap();
-    format!("/v1/projects/main/access/{id}")
+    format!("/v1/access/{id}")
 }
 
 /// Another credential of the project `prj_1`.
@@ -53,9 +54,10 @@ async fn credential(app: &App, permissions: &[Permission]) -> String {
         .await
         .unwrap();
     let mut tx = payroof::db::write(&app.db).await.unwrap();
-    let (_, token) = http::auth::issue(&mut tx, id, "extra", permissions)
+    let token = http::auth::issue(&mut tx, id, "extra", permissions)
         .await
-        .unwrap();
+        .unwrap()
+        .token;
     tx.commit().await.unwrap();
     token
 }
@@ -93,20 +95,21 @@ fn owner(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
 }
 
-fn recovery_key(seed: u8) -> Value {
-    let public = URL_SAFE_NO_PAD.encode(owner(seed).verifying_key().as_bytes());
-    json!({"algorithm":"ed25519","public_key":public})
+fn recovery_key(seed: u8) -> String {
+    URL_SAFE_NO_PAD.encode(owner(seed).verifying_key().as_bytes())
 }
 
-/// A `bip32` registration with the recovery key and watch root of `seed`.
+/// A `bip32` registration with the recovery key and xpub of `seed`.
 fn registration(app: &App, seed: u8) -> Value {
-    json!({"project":"main","recovery_key":recovery_key(seed),"mode":"bip32",
-           "watch_root":root(seed),"altcha":proof(app, "project")})
+    json!({"name":"main","recovery_public_key":recovery_key(seed),
+           "address_source":{"type":"bip32","xpub":xpub(seed)},
+           "altcha":proof(app, "project")})
 }
 
 fn deposits(app: &App, seed: u8, namespace: u8) -> Value {
-    json!({"project":"main","recovery_key":recovery_key(seed),"mode":"create2",
-           "create2":{"namespace":format!("0x{}", format!("{namespace:02x}").repeat(32)),
+    json!({"name":"main","recovery_public_key":recovery_key(seed),
+           "address_source":{"type":"create2",
+                      "namespace":format!("0x{}", format!("{namespace:02x}").repeat(32)),
                       "merchant":MERCHANT},
            "altcha":proof(app, "project")})
 }
@@ -129,28 +132,33 @@ async fn a_registered_project_shows_how_its_addresses_are_made() {
     ready(&app).await;
     let (status, created) = register(&app, registration(&app, 1)).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
-    let id = created["id"].as_str().unwrap();
+    let id = created["project"]["id"].as_str().unwrap();
     assert!(id.starts_with("prj_"));
-    assert_eq!(created["project"], "main");
+    assert_eq!(created["project"]["name"], "main");
+    let access = &created["access"];
+    assert!(access["id"].as_str().unwrap().starts_with("acc_"));
+    assert_eq!(access["name"], "First wallet");
+    assert!(access["created_at"].as_str().unwrap().ends_with('Z'));
     assert_eq!(
-        created["permissions"],
+        access["permissions"],
         json!(["references", "addresses", "webhooks", "access"])
     );
-    let token = created["token"].as_str().unwrap();
-    let (status, view) = get(&app, "/v1/projects/main", token).await;
+    let token = access["token"].as_str().unwrap();
+    let (status, view) = get(&app, "/v1/project", token).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(view["id"], id);
-    assert_eq!(view["mode"], "bip32");
+    assert_eq!(view["name"], "main");
     assert_eq!(view["next_address_index"], 0);
-    assert_eq!(view["watch_root"]["path"], "m/44'/60'/0'/1");
+    // The xpub itself would tell every holder of a token all addresses.
+    let serialized = bs58::decode(xpub(1)).with_check(None).into_vec().unwrap();
+    let fingerprint = Sha256::digest(&serialized[13..]);
     assert_eq!(
-        view["watch_root"]["fingerprint"],
-        root(1).fingerprint().unwrap().as_str()
+        view["address_source"],
+        json!({"type":"bip32","fingerprint":format!("sha256:{}", hex::encode(fingerprint))})
     );
-    assert!(view.get("create2").is_none());
     assert_eq!(
         view["quota"],
-        json!({"unpaid":0,"limit":10000,"permanent":0})
+        json!({"unpaid":0,"unpaid_limit":10000,"permanent":0})
     );
     assert_eq!(
         view["chains"],
@@ -164,16 +172,15 @@ async fn a_registered_project_shows_how_its_addresses_are_made() {
 
     let (status, deposit) = register(&app, deposits(&app, 2, 7)).await;
     assert_eq!(status, StatusCode::CREATED, "{deposit}");
-    let token = deposit["token"].as_str().unwrap();
-    let (_, view) = get(&app, "/v1/projects/main", token).await;
-    assert_eq!(view["mode"], "create2");
-    assert!(view.get("watch_root").is_none());
+    let token = deposit["access"]["token"].as_str().unwrap();
+    let (_, view) = get(&app, "/v1/project", token).await;
+    assert_eq!(view["address_source"]["type"], "create2");
     assert_eq!(
-        view["create2"]["namespace"],
+        view["address_source"]["namespace"],
         format!("0x{}", "07".repeat(32))
     );
-    assert_eq!(view["create2"]["merchant"], MERCHANT);
-    assert_eq!(view["create2"]["terms"], json!([]));
+    assert_eq!(view["address_source"]["merchant"], MERCHANT);
+    assert_eq!(view["address_source"]["terms"], json!([]));
 }
 
 #[tokio::test]
@@ -188,47 +195,62 @@ async fn registration_refuses_what_is_taken_or_malformed() {
         StatusCode::CREATED
     );
     let mut same_key = registration(&app, 1);
-    same_key["project"] = json!("renamed");
-    same_key["watch_root"] = json!(root(9));
+    same_key["name"] = json!("renamed");
+    same_key["address_source"]["xpub"] = json!(xpub(9));
     let mut same_root = registration(&app, 3);
-    same_root["watch_root"] = json!(root(1));
+    same_root["address_source"]["xpub"] = json!(xpub(1));
     for (body, code) in [
         (same_key, "project_exists"),
-        (same_root, "watch_root_in_use"),
-        (deposits(&app, 4, 7), "namespace_in_use"),
+        (same_root, "address_source_in_use"),
+        (deposits(&app, 4, 7), "address_source_in_use"),
     ] {
         let response = register(&app, body).await;
         assert_eq!(error(&response), (StatusCode::CONFLICT, code));
         assert!(response.1.get("project").is_none());
     }
-    for (field, value, code) in [
-        ("namespace", "0x07", "invalid_create2"),
-        ("merchant", "0x12", "invalid_create2"),
-        (
-            "merchant",
-            "0x0000000000000000000000000000000000000000",
-            "invalid_create2",
-        ),
+    for (field, value) in [
+        ("namespace", "0x07"),
+        ("merchant", "0x12"),
+        ("merchant", "0x0000000000000000000000000000000000000000"),
     ] {
         let mut body = deposits(&app, 5, 8);
-        body["create2"][field] = json!(value);
+        body["address_source"][field] = json!(value);
+        let response = register(&app, body).await;
         assert_eq!(
-            error(&register(&app, body).await),
-            (StatusCode::BAD_REQUEST, code),
+            error(&response),
+            (StatusCode::BAD_REQUEST, "invalid_address_source"),
             "{field}={value}"
         );
+        let message = response.1["message"].as_str().unwrap();
+        assert!(message.starts_with(&format!("address_source.{field}: ")));
     }
-    // The fields must be the ones of the mode.
+    let mut truncated = registration(&app, 5);
+    truncated["address_source"]["xpub"] = json!(&xpub(5)[..100]);
+    assert_eq!(
+        register(&app, truncated).await.1["message"],
+        "address_source.xpub: not Base58Check"
+    );
+    // The fields must be the ones of the type, and the message says which is wrong.
     let mut both = registration(&app, 5);
-    both["create2"] = deposits(&app, 5, 8)["create2"].clone();
+    both["address_source"]["merchant"] = json!(MERCHANT);
     let mut neither = registration(&app, 5);
-    neither.as_object_mut().unwrap().remove("watch_root");
+    neither["address_source"]
+        .as_object_mut()
+        .unwrap()
+        .remove("xpub");
     let mut unknown = registration(&app, 5);
-    unknown["mode"] = json!("xpub");
-    for body in [both, neither, unknown] {
-        assert_eq!(
-            error(&register(&app, body).await),
-            (StatusCode::BAD_REQUEST, "invalid_json")
+    unknown["address_source"]["type"] = json!("tron");
+    for (body, reason) in [
+        (both, "unknown field `merchant`"),
+        (neither, "missing field `xpub`"),
+        (unknown, "unknown variant `tron`"),
+    ] {
+        let response = register(&app, body).await;
+        assert_eq!(error(&response), (StatusCode::BAD_REQUEST, "invalid_json"));
+        let message = response.1["message"].as_str().unwrap();
+        assert!(
+            message.contains("address_source") && message.contains(reason),
+            "{message}"
         );
     }
     assert_eq!(
@@ -312,16 +334,19 @@ async fn concurrent_use_of_one_invite_creates_one_project() {
 }
 
 #[tokio::test]
-async fn concurrent_registrations_of_one_root_or_key_create_one_project() {
+async fn concurrent_registrations_of_one_source_or_key_create_one_project() {
     let db = Database::new();
     let app = open(open_house(), Some(&db.0)).await.unwrap();
     let mut other = registration(&app, 2);
-    other["watch_root"] = json!(root(1));
+    other["address_source"]["xpub"] = json!(xpub(1));
     let (a, b) = tokio::join!(register(&app, registration(&app, 1)), register(&app, other));
     let loser = if a.0 == StatusCode::CREATED { b } else { a };
-    assert_eq!(error(&loser), (StatusCode::CONFLICT, "watch_root_in_use"));
+    assert_eq!(
+        error(&loser),
+        (StatusCode::CONFLICT, "address_source_in_use")
+    );
     let mut renamed = registration(&app, 3);
-    renamed["watch_root"] = json!(root(4));
+    renamed["address_source"]["xpub"] = json!(xpub(4));
     let (a, b) = tokio::join!(
         register(&app, registration(&app, 3)),
         register(&app, renamed)
@@ -372,14 +397,14 @@ async fn the_address_feed_pages_and_later_returns_only_what_is_new() {
     let other = bip32(&app, "main", 2).await;
     node.mine(now(), vec![]);
     scan(&app, CHAIN).await;
-    let feed = "/v1/projects/main/addresses";
+    let feed = "/v1/addresses";
     let (status, empty) = get(&app, feed, &token).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(empty["items"], json!([]));
     assert_eq!(empty["has_more"], false);
     let mut addresses = Vec::new();
     for reference in ["a", "b", "c", "d"] {
-        let (_, allocated) = put(&app, "main", &token, reference).await;
+        let (_, allocated) = put(&app, &token, reference).await;
         addresses.push(destination(&allocated, CHAIN));
     }
     // Paid in another order than allocated.
@@ -392,15 +417,15 @@ async fn the_address_feed_pages_and_later_returns_only_what_is_new() {
         json!([{"chain":CHAIN,"index":2},{"chain":CHAIN,"index":0}])
     );
     assert_eq!(first["has_more"], true);
-    let next = first["next"].as_str().unwrap();
+    let next = first["next_cursor"].as_str().unwrap();
     let (_, second) = get(&app, &format!("{feed}?limit=2&cursor={next}"), &token).await;
     assert_eq!(second["items"], json!([{"chain":CHAIN,"index":1}]));
     assert_eq!(second["has_more"], false);
-    let end = second["next"].as_str().unwrap().to_owned();
+    let end = second["next_cursor"].as_str().unwrap().to_owned();
     let (_, nothing) = get(&app, &format!("{feed}?cursor={end}"), &token).await;
     assert_eq!(
         nothing,
-        json!({"items":[],"next":end.as_str(),"has_more":false})
+        json!({"items":[],"next_cursor":end.as_str(),"has_more":false})
     );
     // A second payment to a known address adds nothing; a new address is appended.
     pay(&app, &node, 4, &addresses[0]).await;
@@ -457,8 +482,8 @@ async fn each_project_has_its_own_budgets_and_so_does_the_address_feed() {
     let main = bip32(&app, "main", 1).await;
     let other = bip32(&app, "main", 2).await;
     within_one_minute().await;
-    let feed = "/v1/projects/main/addresses";
-    let view = "/v1/projects/main";
+    let feed = "/v1/addresses";
+    let view = "/v1/project";
     assert_eq!(get(&app, feed, &main).await.0, StatusCode::OK);
     assert_eq!(
         error(&get(&app, feed, &main).await),
@@ -487,7 +512,7 @@ async fn requests_without_a_live_credential_count_for_the_client_network() {
     settings["limits"]["reads_per_minute"] = json!(2);
     let app = app(settings).await;
     let token = bip32(&app, "main", 1).await;
-    let view = "/v1/projects/main";
+    let view = "/v1/project";
     let from = |client: &'static str, token: String| {
         let app = app.clone();
         async move { send(&app, "GET", view, &token, None, Some(client)).await.0 }
@@ -519,7 +544,7 @@ async fn a_full_client_table_makes_new_clients_share_one_budget() {
     let read = |client: &'static str| {
         let app = app.clone();
         async move {
-            send(&app, "GET", "/v1/projects/main", "", None, Some(client))
+            send(&app, "GET", "/v1/project", "", None, Some(client))
                 .await
                 .0
         }
@@ -556,7 +581,7 @@ async fn request_text_never_selects_a_rate_bucket() {
 
 #[tokio::test]
 async fn authentication_and_access_listing_are_read_only() {
-    use axum::{extract::Path, extract::State, http::HeaderMap};
+    use axum::{extract::State, http::HeaderMap};
 
     let (app, token) = seeded().await;
     let mut headers = HeaderMap::new();
@@ -572,16 +597,16 @@ async fn authentication_and_access_listing_are_read_only() {
     let before = number(&app, "SELECT total_changes()").await;
     let project_id = number(&app, "SELECT id FROM projects").await;
     for permission in ALL {
-        let authenticated = http::auth::auth(&app, &headers, Some("main"), Some(permission))
+        let authenticated = http::auth::auth(&app, &headers, Some(permission))
             .await
             .unwrap();
         assert_eq!(authenticated.project_id, project_id);
     }
-    let axum::Json(listed) = http::access::list(State(app.clone()), Path("main".into()), headers)
+    let axum::Json(listed) = http::access::list(State(app.clone()), headers)
         .await
         .unwrap();
     assert_eq!(number(&app, "SELECT total_changes()").await, before);
-    let listed = listed["access"].as_array().unwrap();
+    let listed = listed["items"].as_array().unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(
         listed[0]
@@ -601,24 +626,17 @@ async fn authentication_and_access_listing_are_read_only() {
 async fn references_are_isolated_by_project_and_revocation_ends_access() {
     let (app, a) = seeded().await;
     let b = bip32(&app, "main", 2).await;
-    let (status, first) = put(&app, "main", &a, "ORDER-42").await;
+    let (status, first) = put(&app, &a, "ORDER-42").await;
     assert_eq!(status, StatusCode::CREATED);
-    let (status, theirs) = put(&app, "main", &b, "ORDER-42").await;
+    let (status, theirs) = put(&app, &b, "ORDER-42").await;
     assert_eq!(status, StatusCode::CREATED);
     assert_ne!(first["destinations"], theirs["destinations"]);
-    assert_eq!(
-        put(&app, "other", &a, "ORDER-42").await.0,
-        StatusCode::FORBIDDEN
-    );
     let own = access_path(&app, &a).await;
     assert_eq!(
         request(&app, "DELETE", &own, &a).await.0,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(
-        put(&app, "main", &a, "ORDER-43").await.0,
-        StatusCode::UNAUTHORIZED
-    );
+    assert_eq!(put(&app, &a, "ORDER-43").await.0, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -651,7 +669,7 @@ fn raw_body_mac() {
 }
 
 async fn begin_recovery(app: &App, seed: u8) -> Value {
-    let body = json!({"recovery_key":recovery_key(seed),"altcha":proof(app, "recovery")});
+    let body = json!({"recovery_public_key":recovery_key(seed),"altcha":proof(app, "recovery")});
     let (status, started) = post(app, "/v1/recovery", body, "").await;
     assert!(status.is_success(), "{started}");
     started
@@ -691,7 +709,7 @@ async fn recovery_accepts_a_configured_origin_alias_only() {
     );
     let (status, recovered) = complete(&app, aliased).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(recovered["project"], "main");
+    assert_eq!(recovered["project"]["name"], "main");
 }
 
 #[tokio::test]
@@ -723,14 +741,11 @@ async fn recovery_is_origin_bound_one_use_and_expiring() {
         second.1
     };
     assert_eq!(
-        recovered["permissions"],
+        recovered["access"]["permissions"],
         json!(["references", "addresses", "webhooks", "access"])
     );
-    let token = recovered["token"].as_str().unwrap();
-    assert_eq!(
-        get(&app, "/v1/projects/main", token).await.0,
-        StatusCode::OK
-    );
+    let token = recovered["access"]["token"].as_str().unwrap();
+    assert_eq!(get(&app, "/v1/project", token).await.0, StatusCode::OK);
 
     let expired = signed(77, &origin, &begin_recovery(&app, 77).await);
     run(
@@ -786,6 +801,12 @@ async fn pairing_shows_metadata_and_its_token_is_taken_once() {
     let (status, body) = metadata(&app, id).await;
     assert_eq!(status, StatusCode::OK);
     let shown: Value = serde_json::from_str(&body).unwrap();
+    // The app got the same object, and what only it needs.
+    let mut public = pair.clone();
+    for private in ["url", "poll_secret", "retry_after"] {
+        assert!(public.as_object_mut().unwrap().remove(private).is_some());
+    }
+    assert_eq!(shown, public);
     assert_eq!(shown["name"], script);
     assert_eq!(shown["permissions"], json!(["references"]));
     assert_eq!(
@@ -807,13 +828,17 @@ async fn pairing_shows_metadata_and_its_token_is_taken_once() {
         request(&app, "POST", &token_path, secret)
     );
     assert_eq!(
-        usize::from(a.1.get("token").is_some()) + usize::from(b.1.get("token").is_some()),
+        usize::from(a.1.get("access").is_some()) + usize::from(b.1.get("access").is_some()),
         1
     );
     assert_eq!(number(&app, "SELECT COUNT(*) FROM access").await, 2);
-    let retrieved = if a.1.get("token").is_some() { a.1 } else { b.1 };
-    assert_eq!(retrieved["permissions"], json!(["references"]));
-    assert_eq!(retrieved["project"], "main");
+    let retrieved = if a.1.get("access").is_some() {
+        a.1
+    } else {
+        b.1
+    };
+    assert_eq!(retrieved["access"]["permissions"], json!(["references"]));
+    assert_eq!(retrieved["project"], json!({"id":"prj_1","name":"main"}));
     run(&app, "UPDATE pairings SET last_poll=0").await;
     assert_eq!(
         request(&app, "POST", &token_path, secret).await.0,
@@ -864,7 +889,7 @@ async fn pairing_requires_access_permission_and_a_live_approver() {
         (StatusCode::CONFLICT, "pairing_approver_revoked")
     );
     for resource in ["addresses", "access", "webhooks"] {
-        let path = format!("/v1/projects/main/{resource}");
+        let path = format!("/v1/{resource}");
         assert_eq!(
             request(&app, "GET", &path, &restricted).await.0,
             StatusCode::FORBIDDEN,
@@ -926,10 +951,11 @@ async fn the_route_surface_and_bodies_are_strict() {
     let (app, token) = seeded().await;
     for (method, path, status) in [
         ("GET", "/v1/main", StatusCode::NOT_FOUND),
-        ("GET", "/v1/projects/main/settings", StatusCode::NOT_FOUND),
+        ("GET", "/v1/projects/main", StatusCode::NOT_FOUND),
+        ("GET", "/v1/projects", StatusCode::METHOD_NOT_ALLOWED),
         (
             "GET",
-            "/v1/projects/main/references/ORDER-1/transfers",
+            "/v1/references/ORDER-1/transfers",
             StatusCode::NOT_FOUND,
         ),
         ("GET", "/pair/missing", StatusCode::NOT_FOUND),
@@ -944,14 +970,10 @@ async fn the_route_surface_and_bodies_are_strict() {
             "/v1/pairings/missing/token",
             StatusCode::UNAUTHORIZED,
         ),
-        (
-            "PUT",
-            "/v1/projects/main/access",
-            StatusCode::METHOD_NOT_ALLOWED,
-        ),
+        ("PUT", "/v1/access", StatusCode::METHOD_NOT_ALLOWED),
         (
             "PATCH",
-            "/v1/projects/main/webhooks/missing",
+            "/v1/webhooks/missing",
             StatusCode::METHOD_NOT_ALLOWED,
         ),
     ] {
@@ -1011,10 +1033,10 @@ async fn every_chain_of_a_bip32_project_has_the_same_address() {
     let app = app(settings).await;
     ready(&app).await;
     let token = bip32(&app, "main", 1).await;
-    let (_, view) = get(&app, "/v1/projects/main", &token).await;
+    let (_, view) = get(&app, "/v1/project", &token).await;
     assert_eq!(view["chains"][0]["id"], CHAIN);
     assert_eq!(view["chains"][1]["id"], OTHER_CHAIN);
-    let (status, allocated) = put(&app, "main", &token, "order").await;
+    let (status, allocated) = put(&app, &token, "order").await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(allocated["destinations"].as_array().unwrap().len(), 2);
     assert_eq!(
@@ -1026,15 +1048,17 @@ async fn every_chain_of_a_bip32_project_has_the_same_address() {
 #[tokio::test]
 async fn webhooks_are_created_listed_and_deleted_and_production_refuses_private_urls() {
     let (app, token) = seeded().await;
-    let path = "/v1/projects/main/webhooks";
+    let path = "/v1/webhooks";
     let body = json!({"url":"http://127.0.0.1:9000/events","events":["seen","confirmed"]});
     let (status, created) = post(&app, path, body.clone(), &token).await;
     assert_eq!(status, StatusCode::CREATED);
     assert!(created["secret"].as_str().unwrap().starts_with("whsec_"));
     let (status, listed) = get(&app, path, &token).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(listed["webhooks"][0]["id"], created["id"]);
-    assert!(listed["webhooks"][0].get("secret").is_none());
+    // The list shows the created object without its secret.
+    let mut shown = created.clone();
+    shown.as_object_mut().unwrap().remove("secret");
+    assert_eq!(listed["items"], json!([shown]));
     let id_path = format!("{path}/{}", created["id"].as_str().unwrap());
     assert_eq!(
         request(&app, "DELETE", &id_path, &token).await.0,
@@ -1044,7 +1068,7 @@ async fn webhooks_are_created_listed_and_deleted_and_production_refuses_private_
         request(&app, "DELETE", &id_path, &token).await.0,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(get(&app, path, &token).await.1["webhooks"], json!([]));
+    assert_eq!(get(&app, path, &token).await.1["items"], json!([]));
 
     // The same database behind a production configuration.
     let mut production = settings();
@@ -1071,7 +1095,7 @@ async fn the_body_limit_and_worker_readiness_are_reported() {
     let token = bip32(&app, "main", 1).await;
     let response = post(
         &app,
-        "/v1/projects/main/webhooks",
+        "/v1/webhooks",
         json!({"url":"x".repeat(100),"events":["seen"]}),
         &token,
     )
@@ -1107,7 +1131,7 @@ async fn corrupted_persisted_permissions_fail_closed() {
             .execute(&app.db)
             .await
             .unwrap();
-        let (status, _) = get(&app, "/v1/projects/main", &token).await;
+        let (status, _) = get(&app, "/v1/project", &token).await;
         assert!(!status.is_success(), "{stored}: {status}");
     }
 }
@@ -1117,10 +1141,10 @@ async fn the_access_list_hides_revoked_entries_and_revocation_is_scoped() {
     let (app, a) = seeded().await;
     let b = credential(&app, &ALL).await;
     let other = bip32(&app, "other", 3).await;
-    let path = "/v1/projects/main/access";
+    let path = "/v1/access";
     let (status, list) = get(&app, path, &a).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(list["access"].as_array().unwrap().len(), 2);
+    assert_eq!(list["items"].as_array().unwrap().len(), 2);
     let revoked = access_path(&app, &b).await;
     for _ in 0..2 {
         assert_eq!(
@@ -1129,7 +1153,7 @@ async fn the_access_list_hides_revoked_entries_and_revocation_is_scoped() {
         );
     }
     let (_, list) = get(&app, path, &a).await;
-    assert_eq!(list["access"].as_array().unwrap().len(), 1);
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
     let id = &revoked[revoked.rfind('/').unwrap() + 1..];
     assert!(!list.to_string().contains(id));
     assert_eq!(get(&app, path, &b).await.0, StatusCode::UNAUTHORIZED);
@@ -1143,15 +1167,15 @@ async fn the_access_list_hides_revoked_entries_and_revocation_is_scoped() {
         request(&app, "DELETE", &missing, &a).await.0,
         StatusCode::NOT_FOUND
     );
-    let (_, list) = get(&app, "/v1/projects/other/access", &other).await;
-    assert_eq!(list["access"].as_array().unwrap().len(), 1);
+    let (_, list) = get(&app, "/v1/access", &other).await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn access_is_created_from_a_subset_listed_without_token_and_revocable() {
     let (app, a) = seeded().await;
-    let path = "/v1/projects/main/access";
-    let feed = "/v1/projects/main/addresses";
+    let path = "/v1/access";
+    let feed = "/v1/addresses";
     let body = json!({"name":"Reader","permissions":["addresses","access"]});
     let (status, created) = post(&app, path, body, &a).await;
     assert_eq!(status, StatusCode::CREATED);
@@ -1166,7 +1190,7 @@ async fn access_is_created_from_a_subset_listed_without_token_and_revocable() {
     // Works only for its own permissions.
     assert_eq!(get(&app, feed, token).await.0, StatusCode::OK);
     assert_eq!(
-        error(&get(&app, "/v1/projects/main/webhooks", token).await),
+        error(&get(&app, "/v1/webhooks", token).await),
         (StatusCode::FORBIDDEN, "permission_denied")
     );
     // No escalation beyond the caller's own permissions; a subset is fine.
@@ -1200,13 +1224,14 @@ async fn access_is_created_from_a_subset_listed_without_token_and_revocable() {
     }
     let other = bip32(&app, "other", 3).await;
     let body = json!({"name":"n","permissions":["addresses"]});
+    // It lands in the project of the token, never in this one.
     assert_eq!(
         post(&app, path, body.clone(), &other).await.0,
-        StatusCode::FORBIDDEN
+        StatusCode::CREATED
     );
     assert_eq!(post(&app, path, body, "").await.0, StatusCode::UNAUTHORIZED);
     let (_, list) = get(&app, path, &a).await;
-    assert_eq!(list["access"].as_array().unwrap().len(), 3);
+    assert_eq!(list["items"].as_array().unwrap().len(), 3);
     assert!(!list.to_string().contains(token) && !list.to_string().contains("\"token\""));
     assert_eq!(
         request(&app, "DELETE", &format!("{path}/{id}"), &a).await.0,
@@ -1223,7 +1248,7 @@ async fn a_project_holds_a_bounded_number_of_live_credentials() {
         http::auth::issue(&mut tx, 1, "extra", &ALL).await.unwrap();
     }
     tx.commit().await.unwrap();
-    let path = "/v1/projects/main/access";
+    let path = "/v1/access";
     let new = json!({"name":"One too many","permissions":["addresses"]});
     assert_eq!(
         error(&post(&app, path, new.clone(), &token).await),
@@ -1231,7 +1256,7 @@ async fn a_project_holds_a_bounded_number_of_live_credentials() {
     );
     // Revoking one makes room.
     let (_, listed) = get(&app, path, &token).await;
-    let victim = listed["access"][1]["id"].as_str().unwrap().to_owned();
+    let victim = listed["items"][1]["id"].as_str().unwrap().to_owned();
     assert_eq!(
         request(&app, "DELETE", &format!("{path}/{victim}"), &token)
             .await

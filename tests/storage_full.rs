@@ -41,7 +41,7 @@ async fn a_put_without_room_is_refused_whole_and_works_later() {
     let mut refused = None;
     for n in 0..1000 {
         let reference = format!("{n:0>100}");
-        let (status, body) = put(&app, "shop", &token, &reference).await;
+        let (status, body) = put(&app, &token, &reference).await;
         if status != StatusCode::CREATED {
             refused = Some((reference, status, body));
             break;
@@ -62,10 +62,7 @@ async fn a_put_without_room_is_refused_whole_and_works_later() {
         number(&app, "SELECT COUNT(*) FROM addresses").await
     );
     make_room(&app).await;
-    assert_eq!(
-        put(&app, "shop", &token, &reference).await.0,
-        StatusCode::CREATED
-    );
+    assert_eq!(put(&app, &token, &reference).await.0, StatusCode::CREATED);
     counters_match(&app).await;
 }
 
@@ -74,7 +71,7 @@ async fn the_scanner_keeps_its_place_without_room_and_continues_later() {
     let (app, token, node) = scanned().await;
     let mut payments = Vec::new();
     for n in 0..200 {
-        let (_, allocated) = put(&app, "shop", &token, &format!("ORDER-{n}")).await;
+        let (_, allocated) = put(&app, &token, &format!("ORDER-{n}")).await;
         payments.push(native(n + 1, &destination(&allocated, CHAIN), MINIMUM));
     }
     node.mine(now(), payments);
@@ -126,14 +123,14 @@ async fn a_delivery_that_cannot_be_recorded_is_retried_after_its_back_off() {
     let (status, _) = send(
         &app,
         "POST",
-        "/v1/projects/shop/webhooks",
+        "/v1/webhooks",
         &token,
         Some(json!({"url":url,"events":["seen"]})),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let (_, allocated) = put(&app, "shop", &token, "ORDER-1").await;
+    let (_, allocated) = put(&app, &token, "ORDER-1").await;
     node.mine(
         now(),
         vec![native(1, &destination(&allocated, CHAIN), MINIMUM)],

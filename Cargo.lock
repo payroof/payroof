@@ -225,6 +225,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bs58"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf88ba1141d185c399bee5288d850d63b8369520c1eafc32a0430b5b6c287bf4"
+dependencies = [
+ "sha2 0.10.9",
+ "tinyvec",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1492,12 +1502,13 @@ dependencies = [
 
 [[package]]
 name = "payroof"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "altcha",
  "anyhow",
  "axum",
  "base64 0.23.1",
+ "bs58",
  "chacha20poly1305",
  "chrono",
  "ed25519-dalek",

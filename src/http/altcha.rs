@@ -97,7 +97,10 @@ pub async fn challenge(
     Query(q): Query<Purpose>,
 ) -> Result<Json<::altcha::Challenge>> {
     if !PURPOSES.contains(&q.purpose.as_str()) {
-        return Err(Error::bad("invalid_purpose"));
+        return Err(Error::bad("invalid_purpose").because(format_args!(
+            "purpose: expected one of {}",
+            PURPOSES.join(", ")
+        )));
     }
     Ok(Json(create(&app.altcha_key, &q.purpose)?))
 }

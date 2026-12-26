@@ -103,7 +103,7 @@ fn with_factory(mut chain: Value, factory: &str) -> Value {
 
 /// The deposit address the Wallet would compute from the published terms.
 fn computed(view: &Value, chain: &str, index: u32) -> String {
-    let terms = &view["create2"]["terms"];
+    let terms = &view["address_source"]["terms"];
     let range = terms
         .as_array()
         .unwrap()
@@ -115,13 +115,13 @@ fn computed(view: &Value, chain: &str, index: u32) -> String {
     hex::encode(&create2::address(
         &hex::address(&text(&range["factory"])).unwrap(),
         &hex::fixed(&text(&range["init_code_hash"])).unwrap(),
-        &hex::fixed(&text(&view["create2"]["namespace"])).unwrap(),
+        &hex::fixed(&text(&view["address_source"]["namespace"])).unwrap(),
         index,
     ))
 }
 
 async fn view(app: &payroof::App, token: &str) -> Value {
-    let (status, view) = get(app, "/v1/projects/shop", token).await;
+    let (status, view) = get(app, "/v1/project", token).await;
     assert_eq!(status, StatusCode::OK, "{view}");
     view
 }
@@ -144,39 +144,45 @@ async fn a_new_fee_opens_a_range_and_old_addresses_keep_their_terms() {
     let app = open(settings.clone(), Some(&db.0)).await.unwrap();
     ready(&app).await;
     let token = create2(&app, "shop", 7).await;
-    assert_eq!(view(&app, &token).await["create2"]["terms"], json!([]));
-    let (_, first) = put(&app, "shop", &token, "A").await;
+    assert_eq!(
+        view(&app, &token).await["address_source"]["terms"],
+        json!([])
+    );
+    let (_, first) = put(&app, &token, "A").await;
     let current = view(&app, &token).await;
     assert_eq!(destination(&first, CHAIN), computed(&current, CHAIN, 0));
-    assert_eq!(current["create2"]["terms"][0]["fee_recipient"], Value::Null);
-    assert_eq!(current["create2"]["merchant"], MERCHANT);
+    assert_eq!(
+        current["address_source"]["terms"][0]["fee_recipient"],
+        Value::Null
+    );
+    assert_eq!(current["address_source"]["merchant"], MERCHANT);
 
     settings["create2"] = json!({"fee_recipient":RECIPIENT,"default_fee_bps":100});
     let app = restart(app, settings.clone(), &db).await.unwrap();
     ready(&app).await;
     // A repeat never opens a range.
     assert_eq!(
-        put(&app, "shop", &token, "A").await.1["destinations"],
+        put(&app, &token, "A").await.1["destinations"],
         first["destinations"]
     );
     assert_eq!(
-        view(&app, &token).await["create2"]["terms"]
+        view(&app, &token).await["address_source"]["terms"]
             .as_array()
             .unwrap()
             .len(),
         1
     );
-    let (_, second) = put(&app, "shop", &token, "B").await;
+    let (_, second) = put(&app, &token, "B").await;
     let current = view(&app, &token).await;
-    let terms = current["create2"]["terms"].as_array().unwrap();
+    let terms = current["address_source"]["terms"].as_array().unwrap();
     assert_eq!(terms.len(), 2);
     assert_eq!(terms[1]["from_index"], 1);
     assert_eq!(terms[1]["fee_bps"], 100);
     assert_eq!(terms[1]["fee_recipient"], RECIPIENT);
     assert_eq!(destination(&second, CHAIN), computed(&current, CHAIN, 1));
-    put(&app, "shop", &token, "C").await;
+    put(&app, &token, "C").await;
     assert_eq!(
-        view(&app, &token).await["create2"]["terms"]
+        view(&app, &token).await["address_source"]["terms"]
             .as_array()
             .unwrap()
             .len(),
@@ -187,9 +193,9 @@ async fn a_new_fee_opens_a_range_and_old_addresses_keep_their_terms() {
     settings["projects"] = json!({"prj_7":{"fee_bps":0}});
     let app = restart(app, settings, &db).await.unwrap();
     ready(&app).await;
-    put(&app, "shop", &token, "D").await;
+    put(&app, &token, "D").await;
     let current = view(&app, &token).await;
-    let terms = current["create2"]["terms"].as_array().unwrap();
+    let terms = current["address_source"]["terms"].as_array().unwrap();
     assert_eq!(
         (
             terms.len(),
@@ -216,34 +222,25 @@ async fn the_getter_and_cached_address_alone_cannot_authorize_new_deposits() {
     let app = open(settings.clone(), Some(&db.0)).await.unwrap();
     let token = create2(&app, "shop", 7).await;
     scan(&app, CHAIN).await;
-    let (status, first) = put(&app, "shop", &token, "A").await;
+    let (status, first) = put(&app, &token, "A").await;
     assert_eq!(status, StatusCode::CREATED);
 
     let app = restart(app, settings, &db).await.unwrap();
-    assert_eq!(
-        put(&app, "shop", &token, "B").await.1["error"],
-        "chains_not_ready"
-    );
+    assert_eq!(put(&app, &token, "B").await.1["error"], "chains_not_ready");
     // A wrong runtime still returning the expected hash must not authorize new terms.
     node.chain.lock().unwrap().factory_code = Some("0x6000".into());
     node.mine(now(), vec![native(4, &destination(&first, CHAIN), 5000)]);
     scan(&app, CHAIN).await;
-    assert_eq!(
-        put(&app, "shop", &token, "B").await.1["error"],
-        "chains_not_ready"
-    );
+    assert_eq!(put(&app, &token, "B").await.1["error"], "chains_not_ready");
     assert_eq!(number(&app, "SELECT COUNT(*) FROM transfers").await, 1);
     node.chain.lock().unwrap().factory_code = None;
     scan(&app, CHAIN).await;
-    assert_eq!(put(&app, "shop", &token, "B").await.1["index"], 1);
+    assert_eq!(put(&app, &token, "B").await.1["index"], 1);
 
     // Losing the deployment on a running chain revokes it too.
     node.chain.lock().unwrap().factories.clear();
     scan(&app, CHAIN).await;
-    assert_eq!(
-        put(&app, "shop", &token, "C").await.1["error"],
-        "chains_not_ready"
-    );
+    assert_eq!(put(&app, &token, "C").await.1["error"], "chains_not_ready");
 }
 
 #[tokio::test]
@@ -255,21 +252,18 @@ async fn a_changed_factory_is_used_only_once_verified_and_cannot_be_removed() {
     settings["chains"] = json!([with_factory(chain(CHAIN, &node.url), FACTORY)]);
     let app = open(settings.clone(), Some(&db.0)).await.unwrap();
     let token = create2(&app, "shop", 7).await;
-    assert_eq!(
-        put(&app, "shop", &token, "A").await.1["error"],
-        "chains_not_ready"
-    );
+    assert_eq!(put(&app, &token, "A").await.1["error"], "chains_not_ready");
     scan(&app, CHAIN).await;
-    let (_, first) = put(&app, "shop", &token, "A").await;
+    let (_, first) = put(&app, &token, "A").await;
 
     // The new factory has no code yet: the old one stays in use and scanning goes on.
     settings["chains"][0]["create2_factory"] = json!(FACTORY_2);
     let app = restart(app, settings.clone(), &db).await.unwrap();
     node.mine(now(), vec![]);
     scan(&app, CHAIN).await;
-    put(&app, "shop", &token, "B").await;
+    put(&app, &token, "B").await;
     assert_eq!(
-        view(&app, &token).await["create2"]["terms"]
+        view(&app, &token).await["address_source"]["terms"]
             .as_array()
             .unwrap()
             .len(),
@@ -288,13 +282,13 @@ async fn a_changed_factory_is_used_only_once_verified_and_cannot_be_removed() {
         "no backfill"
     );
     assert_eq!(
-        put(&app, "shop", &token, "A").await.1["destinations"],
+        put(&app, &token, "A").await.1["destinations"],
         first["destinations"]
     );
-    put(&app, "shop", &token, "C").await;
+    put(&app, &token, "C").await;
     let current = view(&app, &token).await;
-    assert_eq!(current["create2"]["terms"][1]["factory"], FACTORY_2);
-    assert_eq!(current["create2"]["terms"][1]["from_index"], 2);
+    assert_eq!(current["address_source"]["terms"][1]["factory"], FACTORY_2);
+    assert_eq!(current["address_source"]["terms"][1]["from_index"], 2);
 
     settings["chains"][0]
         .as_object_mut()
@@ -320,8 +314,8 @@ async fn an_added_chain_saves_its_height_first_and_backfills_across_restarts() {
     scan(&app, CHAIN).await;
     let token = create2(&app, "shop", 7).await;
     let plain = bip32(&app, "plain", 8).await;
-    let (_, before) = put(&app, "shop", &token, "OLD").await;
-    put(&app, "plain", &plain, "OLD").await;
+    let (_, before) = put(&app, &token, "OLD").await;
+    put(&app, &plain, "OLD").await;
     // More records than one backfill batch.
     sqlx::query(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
@@ -352,7 +346,7 @@ async fn an_added_chain_saves_its_height_first_and_backfills_across_restarts() {
     let app = restart(app, settings.clone(), &db).await.unwrap();
     scan(&app, CHAIN).await;
     // Not offered before its height is saved.
-    let (_, early) = put(&app, "shop", &token, "OLD").await;
+    let (_, early) = put(&app, &token, "OLD").await;
     assert_eq!(early["destinations"], before["destinations"]);
 
     let other = &app.config.chains[1];
@@ -370,8 +364,8 @@ async fn an_added_chain_saves_its_height_first_and_backfills_across_restarts() {
     assert_eq!(cursor, records::BACKFILL_BATCH);
 
     // PUT during the backfill: new and existing records get the chain at once.
-    let (_, old) = put(&app, "shop", &token, "OLD").await;
-    let (_, new) = put(&app, "shop", &token, "NEW").await;
+    let (_, old) = put(&app, &token, "OLD").await;
+    let (_, new) = put(&app, &token, "NEW").await;
     let current = view(&app, &token).await;
     assert_eq!(destination(&old, CHAIN), destination(&before, CHAIN));
     assert_eq!(
@@ -436,14 +430,14 @@ async fn a_first_factory_pauses_the_chain_for_a_backfill() {
     let app = open(settings.clone(), Some(&db.0)).await.unwrap();
     ready(&app).await;
     let token = create2(&app, "shop", 7).await;
-    let (_, before) = put(&app, "shop", &token, "A").await;
+    let (_, before) = put(&app, &token, "A").await;
     assert_eq!(before["destinations"].as_array().unwrap().len(), 1);
 
     settings["chains"][1]["create2_factory"] = json!(FACTORY);
     let app = restart(app, settings, &db).await.unwrap();
     scan(&app, CHAIN).await;
     scan(&app, OTHER_CHAIN).await;
-    let (_, after) = put(&app, "shop", &token, "A").await;
+    let (_, after) = put(&app, &token, "A").await;
     assert_eq!(after["destinations"].as_array().unwrap().len(), 2);
     assert_eq!(
         destination(&after, OTHER_CHAIN),
@@ -474,7 +468,7 @@ async fn a_hit_with_the_address_of_another_chain_is_ignored() {
     scan(&app, CHAIN).await;
     scan(&app, OTHER_CHAIN).await;
     let token = create2(&app, "shop", 7).await;
-    let (_, body) = put(&app, "shop", &token, "A").await;
+    let (_, body) = put(&app, &token, "A").await;
 
     second.mine(now(), vec![native(1, &destination(&body, CHAIN), 5000)]);
     scan(&app, OTHER_CHAIN).await;
@@ -497,7 +491,7 @@ async fn deletion_removes_the_addresses_of_every_chain() {
     let app = app(settings).await;
     ready(&app).await;
     let token = create2(&app, "shop", 7).await;
-    put(&app, "shop", &token, "A").await;
+    put(&app, &token, "A").await;
     assert_eq!(number(&app, "SELECT COUNT(*) FROM watched").await, 2);
     run(&app, "UPDATE addresses SET watch_until=1").await;
     run(&app, "UPDATE chain_state SET final_time=2").await;

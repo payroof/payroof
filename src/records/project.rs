@@ -1,23 +1,31 @@
 //! The public keys and terms of a project: everything its addresses follow from.
 use super::Term;
-use crate::{
-    crypto::{bip32::derive_evm_address, create2},
-    domain::watch_root::{WatchKey, WatchRoot},
-};
+use crate::crypto::{bip32::Xpub, create2};
 use sqlx::{Row, SqliteConnection};
 use std::collections::BTreeSet;
 
 pub enum Keys {
-    Bip32(WatchKey),
+    Bip32(Xpub),
     Create2 {
         namespace: [u8; 32],
         merchant: [u8; 20],
     },
 }
 
+impl Keys {
+    /// The `type` of the address source, in the API and in the database.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Bip32(_) => "bip32",
+            Self::Create2 { .. } => "create2",
+        }
+    }
+}
+
 pub struct Project {
     pub id: i64,
     pub public_id: String,
+    pub name: String,
     pub keys: Keys,
     /// `create2` only: every range, by chain and then `from_index`.
     pub terms: Vec<Term>,
@@ -27,17 +35,15 @@ impl Project {
     /// Loads and validates a project; corrupt stored data is an error.
     pub async fn load(db: &mut SqliteConnection, id: i64) -> anyhow::Result<Self> {
         let row = sqlx::query(
-            "SELECT p.public_id,w.root_json,c.namespace,c.merchant FROM projects p
-             LEFT JOIN watch_roots w ON w.project_id=p.id
+            "SELECT p.public_id,p.name,b.xpub,c.namespace,c.merchant FROM projects p
+             LEFT JOIN bip32_projects b ON b.project_id=p.id
              LEFT JOIN create2_projects c ON c.project_id=p.id WHERE p.id=?",
         )
         .bind(id)
         .fetch_one(&mut *db)
         .await?;
-        let keys = if let Some(json) = row.get::<Option<String>, _>("root_json") {
-            let root: WatchRoot = serde_json::from_str(&json)?;
-            root.validate()?;
-            Keys::Bip32(root.key)
+        let keys = if let Some(xpub) = row.get::<Option<&str>, _>("xpub") {
+            Keys::Bip32(Xpub::parse(xpub)?)
         } else {
             Keys::Create2 {
                 namespace: row
@@ -57,6 +63,7 @@ impl Project {
         Ok(Self {
             id,
             public_id: row.get("public_id"),
+            name: row.get("name"),
             keys,
             terms,
         })
@@ -73,7 +80,7 @@ impl Project {
     /// The address of `index` on a chain; `None` for a `create2` chain without terms.
     pub fn address(&self, chain: i64, index: u32) -> anyhow::Result<Option<[u8; 20]>> {
         Ok(match &self.keys {
-            Keys::Bip32(key) => Some(derive_evm_address(key, index)?),
+            Keys::Bip32(key) => Some(key.address(index)?),
             Keys::Create2 { namespace, .. } => self
                 .term(chain, index)
                 .map(|t| create2::address(&t.factory, &t.init_code_hash, namespace, index)),

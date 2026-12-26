@@ -2,6 +2,7 @@
 use super::error::{Error, Result};
 use crate::{App, domain::access::Permission, security::secret::hash};
 use axum::http::HeaderMap;
+use serde::Serialize;
 use sqlx::Row;
 /// The bearer token of a request: exactly one well-formed `Authorization` header.
 pub fn bearer(h: &HeaderMap) -> Result<&str> {
@@ -30,29 +31,19 @@ pub fn stored_permissions(raw: &str) -> Result<Vec<Permission>> {
     crate::domain::access::validate(&p).map_err(|_| Error::corrupt())?;
     Ok(p)
 }
-/// Authenticates the request's token, optionally for a named project and a required permission.
-pub async fn auth(
-    app: &App,
-    h: &HeaderMap,
-    project: Option<&str>,
-    permission: Option<Permission>,
-) -> Result<Auth> {
+/// Authenticates the request's token, which also selects the project, and checks a permission.
+pub async fn auth(app: &App, h: &HeaderMap, permission: Option<Permission>) -> Result<Auth> {
     let t = bearer(h)?;
     if !t.starts_with("prf_") || t.len() != 47 {
         return Err(Error::unauthorized());
     }
     let r = sqlx::query(
-        "SELECT t.id,t.project_id,t.permissions_json,p.project
-         FROM access t JOIN projects p ON p.id=t.project_id
-         WHERE secret_hash=? AND revoked_at IS NULL",
+        "SELECT id,project_id,permissions_json FROM access WHERE secret_hash=? AND revoked_at IS NULL",
     )
     .bind(hash(t))
     .fetch_optional(&app.db)
     .await?
     .ok_or_else(Error::unauthorized)?;
-    if project.is_some_and(|p| p != r.get::<&str, _>("project")) {
-        return Err(Error(axum::http::StatusCode::FORBIDDEN, "forbidden"));
-    }
     let granted = stored_permissions(r.get("permissions_json"))?;
     if permission.is_some_and(|p| !granted.contains(&p)) {
         return Err(Error::denied());
@@ -70,7 +61,9 @@ pub fn valid_name(name: &str) -> Result<()> {
         || name.trim() != name
         || name.chars().any(char::is_control)
     {
-        return Err(Error::bad("invalid_name"));
+        return Err(Error::bad("invalid_name").because(
+            "name: expected 1 to 100 bytes without control characters or surrounding whitespace",
+        ));
     }
     Ok(())
 }
@@ -90,17 +83,39 @@ pub async fn ensure_room(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, project: 
     }
     Ok(())
 }
-/// Inserts a new credential and returns its id and the one-time token.
+/// Checks a permission set of a request.
+pub fn valid_permissions(p: &[Permission]) -> Result<()> {
+    crate::domain::access::validate(p).map_err(|_| {
+        Error::bad("invalid_permissions").because("permissions: expected at least one, each once")
+    })
+}
+/// A credential as the API shows it.
+#[derive(Serialize)]
+pub struct Access {
+    pub id: String,
+    pub name: String,
+    pub permissions: Vec<Permission>,
+    pub created_at: String,
+}
+/// A new credential with its token, which is never shown again.
+#[derive(Serialize)]
+pub struct IssuedAccess {
+    #[serde(flatten)]
+    pub access: Access,
+    pub token: String,
+}
+/// Inserts a new credential.
 pub async fn issue(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     project: i64,
     name: &str,
     p: &[Permission],
-) -> Result<(String, String)> {
-    crate::domain::access::validate(p).map_err(|_| Error::bad("invalid_permissions"))?;
+) -> Result<IssuedAccess> {
+    valid_permissions(p)?;
     valid_name(name)?;
     let token = crate::security::secret::id("prf_")?;
     let id = crate::security::secret::id("acc_")?;
+    let created_at = crate::time::now();
     sqlx::query(
         "INSERT INTO access(id,project_id,secret_hash,name,permissions_json,created_at)
          VALUES(?,?,?,?,?,?)",
@@ -110,8 +125,16 @@ pub async fn issue(
     .bind(hash(&token))
     .bind(name)
     .bind(serde_json::to_string(p)?)
-    .bind(crate::time::now())
+    .bind(created_at)
     .execute(&mut **tx)
     .await?;
-    Ok((id, token))
+    Ok(IssuedAccess {
+        access: Access {
+            id,
+            name: name.to_owned(),
+            permissions: p.to_vec(),
+            created_at: crate::time::rfc(created_at),
+        },
+        token,
+    })
 }

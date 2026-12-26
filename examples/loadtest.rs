@@ -13,11 +13,8 @@ use axum::{body::Body, http::Request};
 use payroof::{
     App, State,
     config::Config,
-    crypto::{bip32::derive_evm_address, create2, hex},
-    domain::{
-        access::Permission,
-        watch_root::{WatchKey, WatchRoot},
-    },
+    crypto::{bip32::Xpub, create2, hex},
+    domain::access::Permission,
     http, maintenance, scanner,
     time::now,
 };
@@ -73,26 +70,22 @@ fn name(project: u64) -> String {
     format!("prj_load_{project}")
 }
 
-fn root(project: u64) -> anyhow::Result<WatchRoot> {
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    let mut chain_code = [7_u8; 32];
-    chain_code[..8].copy_from_slice(&project.to_be_bytes());
-    Ok(WatchRoot {
-        family: "eip155".into(),
-        path: "m/44'/60'/0'/1".into(),
-        key: WatchKey {
-            algorithm: "bip32-secp256k1".into(),
-            public_key: URL_SAFE_NO_PAD.encode(::hex::decode(
-                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
-            )?),
-            chain_code: URL_SAFE_NO_PAD.encode(chain_code),
-        },
-    })
+/// The payment branch of an account, with the project number in its chain code.
+fn xpub(project: u64) -> anyhow::Result<Xpub> {
+    let mut bytes = vec![0x04, 0x88, 0xb2, 0x1e, 4, 0, 0, 0, 0, 0, 0, 0, 1];
+    bytes.extend(project.to_be_bytes());
+    bytes.extend([7; 24]);
+    bytes.extend(::hex::decode(
+        "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+    )?);
+    Ok(Xpub::parse(
+        &bs58::encode(bytes).with_check().into_string(),
+    )?)
 }
 
 /// What the addresses of a seeded project follow from.
 enum Keys {
-    Bip32(WatchKey),
+    Bip32(Xpub),
     Create2([u8; 32]),
 }
 
@@ -102,7 +95,7 @@ async fn seed_project(db: &mut SqliteConnection, project: u64) -> anyhow::Result
     let mut recovery = [0_u8; 32];
     recovery[..8].copy_from_slice(&project.to_be_bytes());
     sqlx::query(
-        "INSERT INTO projects(id,public_id,project,recovery_public_key,mode,created_at)
+        "INSERT INTO projects(id,public_id,name,recovery_public_key,address_source,created_at)
          VALUES(?,?,?,?,?,?)",
     )
     .bind(id)
@@ -114,18 +107,14 @@ async fn seed_project(db: &mut SqliteConnection, project: u64) -> anyhow::Result
     .execute(&mut *db)
     .await?;
     if bip32 {
-        let root = root(project)?;
-        sqlx::query(
-            "INSERT INTO watch_roots(project_id,root_json,fingerprint,root_identity)
-             VALUES(?,?,?,?)",
-        )
-        .bind(id)
-        .bind(serde_json::to_string(&root)?)
-        .bind(root.fingerprint()?)
-        .bind(root.identity()?)
-        .execute(db)
-        .await?;
-        return Ok(Keys::Bip32(root.key));
+        let xpub = xpub(project)?;
+        sqlx::query("INSERT INTO bip32_projects(project_id,xpub,material) VALUES(?,?,?)")
+            .bind(id)
+            .bind(xpub.as_str())
+            .bind(&xpub.material()[..])
+            .execute(db)
+            .await?;
+        return Ok(Keys::Bip32(xpub));
     }
     let namespace = create2::keccak(&recovery);
     let merchant = hex::address(MERCHANT).expect("a valid address");
@@ -139,12 +128,11 @@ async fn seed_project(db: &mut SqliteConnection, project: u64) -> anyhow::Result
     let init = create2::init_code_hash(&merchant, None, 0);
     sqlx::query(
         "INSERT INTO create2_terms
-         SELECT ?,id,0,?,?,?,NULL,0 FROM chain_state",
+         SELECT ?,id,0,?,?,NULL,0 FROM chain_state",
     )
     .bind(id)
     .bind(&factory[..])
     .bind(&init[..])
-    .bind(&merchant[..])
     .execute(db)
     .await?;
     Ok(Keys::Create2(namespace))
@@ -206,7 +194,7 @@ async fn seed(path: &str, unpaid: u64, permanent: u64) -> anyhow::Result<()> {
             let project = n % (PROJECTS + 1);
             let index = u32::try_from(n / (PROJECTS + 1))?;
             let address = match &projects[usize::try_from(project)?] {
-                Keys::Bip32(key) => derive_evm_address(key, index)?,
+                Keys::Bip32(key) => key.address(index)?,
                 Keys::Create2(namespace) => create2::address(&factory, &init, namespace, index),
             };
             let (state, until) = state(n, unpaid, permanent, time);
@@ -293,7 +281,7 @@ fn milliseconds(since: Instant) -> f64 {
 async fn put(app: &App, token: &str, reference: &str, expected: u16) -> anyhow::Result<f64> {
     let request = Request::builder()
         .method("PUT")
-        .uri(format!("/v1/projects/shop/references/{reference}"))
+        .uri(format!("/v1/references/{reference}"))
         .header("authorization", format!("Bearer {token}"))
         .body(Body::empty())?;
     let started = Instant::now();
@@ -341,9 +329,10 @@ async fn measure(path: &str) -> anyhow::Result<()> {
         .bind(project)
         .execute(&mut *tx)
         .await?;
-    let (_, token) = http::auth::issue(&mut tx, project, "loadtest", &[Permission::References])
+    let token = http::auth::issue(&mut tx, project, "loadtest", &[Permission::References])
         .await
-        .map_err(|_| anyhow::anyhow!("no credential issued"))?;
+        .map_err(|_| anyhow::anyhow!("no credential issued"))?
+        .token;
     tx.commit().await?;
     let run = now();
     let references: Vec<String> = (0..PUTS).map(|n| format!("load-{run}-{n:06}")).collect();

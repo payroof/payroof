@@ -22,7 +22,7 @@ async fn database() -> SqlitePool {
         .unwrap();
     for setup in [
         "INSERT INTO chain_state(id,chain,next_height) VALUES(1,'eip155:1',30000),(2,'eip155:10',1)",
-        "INSERT INTO projects(id,public_id,project,recovery_public_key,mode,created_at)
+        "INSERT INTO projects(id,public_id,name,recovery_public_key,address_source,created_at)
          VALUES(1,'prj_a','a',randomblob(32),'bip32',0),(2,'prj_b','b',randomblob(32),'bip32',0),
                (3,'prj_c','c',randomblob(32),'create2',0)",
     ] {
@@ -35,7 +35,7 @@ async fn database() -> SqlitePool {
          SELECT i+1,1+i%3,i,'ref'||i,i%3,CASE WHEN i%3<2 THEN i END,i%7=0 FROM n",
         "INSERT INTO watched SELECT randomblob(20),i+1 FROM n",
         "INSERT INTO paid_addresses SELECT 1+i%3,i,1,i FROM n",
-        "INSERT INTO create2_terms SELECT 3,1,i,zeroblob(20),zeroblob(32),zeroblob(20),NULL,0 FROM n",
+        "INSERT INTO create2_terms SELECT 3,1,i,zeroblob(20),zeroblob(32),NULL,0 FROM n",
         "INSERT INTO access SELECT 'acc_'||i,1+i%3,randomblob(32),'n','[]',i,
                 CASE WHEN i%5=0 THEN i END FROM n",
         "INSERT INTO used_invites SELECT randomblob(32),1,i FROM n",

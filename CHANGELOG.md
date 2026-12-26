@@ -3,6 +3,39 @@
 All notable changes to this project are documented in this file. The format is based
 on Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [0.10.0] - 2026-12-27
+
+A simpler HTTP API. There is no compatibility with 0.9: start with an empty database, and update
+Wallet to 0.8.0 and Stor to 0.6.0.
+
+### Breaking
+
+- The token selects the project, and no route names it: `/v1/project`,
+  `/v1/references/{reference}`, `/v1/addresses`, `/v1/access` and `/v1/webhooks` replace
+  `/v1/projects/{project}` and the routes below it.
+- `POST /v1/projects` takes `name`, `recovery_public_key` and one `address_source`: either
+  `{"type":"bip32","xpub":"xpub..."}`, the standard BIP-32 text, or
+  `{"type":"create2","namespace":"0x...","merchant":"0x..."}`. They replace `project`,
+  `recovery_key`, `mode`, `watch_root` and `create2`.
+- `GET /v1/project` answers with the same `name` and `address_source`. `quota.limit` is now
+  `quota.unpaid_limit`, and the ranges in `terms` no longer repeat the merchant.
+- Creation, pairing and recovery answer with the same two objects: `project` (`id`, `name`) and
+  `access` (`id`, `name`, `permissions`, `created_at`, `token`).
+- `POST /v1/pairings` answers with the pairing itself, plus `url`, `poll_secret` and
+  `retry_after`. `POST /v1/recovery` takes `recovery_public_key` and answers with `expires_at`.
+- Every list has its entries in `items`. Pages continue with `next_cursor`.
+- Webhook bodies have `project_id` instead of `project`, and `block.height` is a number.
+- `PUT /v1/references/{reference}` no longer returns `project`.
+- Error codes: `invalid_address_source` replaces `invalid_watch_root`, `invalid_create2` and
+  `unsupported_family`; `address_source_in_use` replaces `watch_root_in_use` and
+  `namespace_in_use`; `invalid_name` replaces `invalid_project`; `forbidden` is gone.
+
+### Changed
+
+- The `message` of a refused field names the field and the reason, for example
+  `address_source.xpub: not Base58Check`.
+- `POST /v1/webhooks` also returns `created_at`.
+
 ## [0.9.1] - 2026-12-26
 
 The server, its API and the contracts are the same as in 0.9.0.

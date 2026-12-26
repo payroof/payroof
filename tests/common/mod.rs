@@ -7,15 +7,8 @@ use axum::{
     http::{Request, StatusCode},
     routing::post,
 };
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use payroof::{
-    App, State,
-    config::Config,
-    domain::{
-        access::ALL,
-        watch_root::{WatchKey, WatchRoot},
-    },
-    http, scanner,
+    App, State, config::Config, crypto::bip32::Xpub, domain::access::ALL, http, scanner,
 };
 use serde_json::{Value, json};
 use std::{
@@ -147,34 +140,29 @@ pub async fn ready(app: &App) {
     }
 }
 
-pub fn root(seed: u8) -> WatchRoot {
-    WatchRoot {
-        family: "eip155".into(),
-        path: "m/44'/60'/0'/1".into(),
-        key: WatchKey {
-            algorithm: "bip32-secp256k1".into(),
-            public_key: URL_SAFE_NO_PAD.encode(
-                hex::decode("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
-                    .unwrap(),
-            ),
-            chain_code: URL_SAFE_NO_PAD.encode([seed; 32]),
-        },
-    }
+/// The payment branch of an account whose chain code is `[seed; 32]`.
+pub fn xpub(seed: u8) -> String {
+    let mut bytes = vec![0x04, 0x88, 0xb2, 0x1e, 4, 0, 0, 0, 0, 0, 0, 0, 1];
+    bytes.extend([seed; 32]);
+    bytes.extend(
+        hex::decode("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798").unwrap(),
+    );
+    bs58::encode(bytes).with_check().into_string()
 }
 
 async fn insert_project(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     name: &str,
     seed: u8,
-    mode: &str,
+    source: &str,
 ) -> i64 {
     sqlx::query(
-        "INSERT INTO projects(public_id,project,recovery_public_key,mode,created_at) VALUES(?,?,?,?,0)",
+        "INSERT INTO projects(public_id,name,recovery_public_key,address_source,created_at) VALUES(?,?,?,?,0)",
     )
     .bind(format!("prj_{seed}"))
     .bind(name)
     .bind(vec![seed; 32])
-    .bind(mode)
+    .bind(source)
     .execute(&mut **tx)
     .await
     .unwrap()
@@ -183,20 +171,20 @@ async fn insert_project(
 
 /// A `bip32` project `prj_<seed>`; returns its token.
 pub async fn bip32(app: &App, name: &str, seed: u8) -> String {
-    let root = root(seed);
+    let xpub = Xpub::parse(&xpub(seed)).unwrap();
     let mut tx = payroof::db::write(&app.db).await.unwrap();
     let id = insert_project(&mut tx, name, seed, "bip32").await;
-    sqlx::query(
-        "INSERT INTO watch_roots(project_id,root_json,fingerprint,root_identity) VALUES(?,?,?,?)",
-    )
-    .bind(id)
-    .bind(serde_json::to_string(&root).unwrap())
-    .bind(root.fingerprint().unwrap())
-    .bind(root.identity().unwrap())
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    let (_, token) = http::auth::issue(&mut tx, id, "test", &ALL).await.unwrap();
+    sqlx::query("INSERT INTO bip32_projects(project_id,xpub,material) VALUES(?,?,?)")
+        .bind(id)
+        .bind(xpub.as_str())
+        .bind(&xpub.material()[..])
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let token = http::auth::issue(&mut tx, id, "test", &ALL)
+        .await
+        .unwrap()
+        .token;
     tx.commit().await.unwrap();
     token
 }
@@ -212,7 +200,10 @@ pub async fn create2(app: &App, name: &str, seed: u8) -> String {
         .execute(&mut *tx)
         .await
         .unwrap();
-    let (_, token) = http::auth::issue(&mut tx, id, "test", &ALL).await.unwrap();
+    let token = http::auth::issue(&mut tx, id, "test", &ALL)
+        .await
+        .unwrap()
+        .token;
     tx.commit().await.unwrap();
     token
 }
@@ -254,8 +245,8 @@ pub async fn get(app: &App, path: &str, token: &str) -> (StatusCode, Value) {
     send(app, "GET", path, token, None, None).await
 }
 
-pub async fn put(app: &App, project: &str, token: &str, reference: &str) -> (StatusCode, Value) {
-    let path = format!("/v1/projects/{project}/references/{reference}");
+pub async fn put(app: &App, token: &str, reference: &str) -> (StatusCode, Value) {
+    let path = format!("/v1/references/{reference}");
     send(app, "PUT", &path, token, None, None).await
 }
 

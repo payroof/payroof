@@ -31,7 +31,7 @@ where
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
         let Json(v) = Json::<T>::from_request(req, state)
             .await
-            .map_err(|_| error::Error::bad("invalid_json"))?;
+            .map_err(|e| error::Error::bad("invalid_json").because(e.body_text()))?;
         Ok(Self(v))
     }
 }
@@ -48,19 +48,16 @@ pub fn router(app: App) -> Router {
                 app.config.limits.project_concurrency,
             )),
         )
-        .route("/v1/projects/{project}", get(projects::view))
+        .route("/v1/project", get(projects::view))
         .route(
-            "/v1/projects/{project}/references/{reference}",
+            "/v1/references/{reference}",
             put(references::allocate).layer(tower::limit::ConcurrencyLimitLayer::new(
                 app.config.limits.allocation_concurrency,
             )),
         )
-        .route("/v1/projects/{project}/addresses", get(addresses::list))
-        .route(
-            "/v1/projects/{project}/access",
-            get(access::list).post(access::create),
-        )
-        .route("/v1/projects/{project}/access/{id}", delete(access::revoke))
+        .route("/v1/addresses", get(addresses::list))
+        .route("/v1/access", get(access::list).post(access::create))
+        .route("/v1/access/{id}", delete(access::revoke))
         .route(
             "/v1/pairings",
             post(pairings::create).layer(tower::limit::ConcurrencyLimitLayer::new(
@@ -74,14 +71,8 @@ pub fn router(app: App) -> Router {
         .route("/v1/pairings/{id}/token", post(pairings::token))
         .route("/v1/recovery", post(recovery::challenge))
         .route("/v1/recovery/{id}", put(recovery::complete))
-        .route(
-            "/v1/projects/{project}/webhooks",
-            get(webhooks::list).post(webhooks::create),
-        )
-        .route(
-            "/v1/projects/{project}/webhooks/{id}",
-            delete(webhooks::delete),
-        )
+        .route("/v1/webhooks", get(webhooks::list).post(webhooks::create))
+        .route("/v1/webhooks/{id}", delete(webhooks::delete))
         .fallback(|| async { error::Error::not_found() })
         .layer(middleware::from_fn_with_state(app.clone(), guard::guard))
         .layer(tower::limit::ConcurrencyLimitLayer::new(

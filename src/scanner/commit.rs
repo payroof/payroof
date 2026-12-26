@@ -46,7 +46,7 @@ async fn owner(
         return Ok(None);
     };
     let Some(row) = sqlx::query(
-        "SELECT a.id,a.project_id,a.address_index,p.mode FROM watched w
+        "SELECT a.id,a.project_id,a.address_index,p.address_source FROM watched w
          JOIN addresses a ON a.id=w.record_id
          JOIN projects p ON p.id=a.project_id WHERE w.address=?",
     )
@@ -61,7 +61,7 @@ async fn owner(
         project: row.get("project_id"),
     };
     // Deposit addresses differ between chains: one that belongs to another chain is not ours here.
-    if row.get::<&str, _>("mode") == "create2" {
+    if row.get::<&str, _>("address_source") == "create2" {
         if let Entry::Vacant(entry) = projects.entry(owner.project) {
             entry.insert(Project::load(db, owner.project).await?);
         }

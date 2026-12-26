@@ -6,7 +6,7 @@ description: Receive Payroof's signed payment events, verify them, and handle re
 # Webhooks
 
 Webhooks are the only source of payment events. Create one with
-[`POST /v1/projects/{project}/webhooks`](http-api.md#webhooks), and answer 2xx **only after the event
+[`POST /v1/webhooks`](http-api.md#webhooks), and answer 2xx **only after the event
 is stored durably**: Payroof then considers it done.
 
 ## Events
@@ -39,7 +39,7 @@ A `POST` with a JSON body and three headers:
   "id": "evt_...",
   "event": "confirmed",
   "transfer": "...",
-  "project": "shop",
+  "project_id": "prj_...",
   "reference": "ORDER-42",
   "chain": "eip155:1",
   "asset": "eip155:1/slip44:60",
@@ -49,7 +49,7 @@ A `POST` with a JSON body and three headers:
   "amount": "1000000000000000000",
   "index": 17,
   "block": {
-    "height": "12345",
+    "height": 12345,
     "hash": "0x...",
     "time": "2026-12-26T12:00:00Z"
   }
@@ -59,10 +59,10 @@ A `POST` with a JSON body and three headers:
 | Field | Meaning |
 |---|---|
 | `transfer` | Identifies the transfer across its events |
+| `project_id` | The id of the project, as in [`GET /v1/project`](http-api.md#projects) |
 | `address`, `index` | The receiving address and its index |
 | `from` | The payer. For a token, the holder the tokens were taken from; for a native coin, the account that signed the transaction. Payroof does not judge it: screen it with your own policy |
-| `amount` | The full amount received, in the asset's smallest unit, before any sweep fee |
-| `block.height` | A decimal string |
+| `amount` | The full amount received, as a decimal string in the asset's smallest unit, before any sweep fee |
 | `block.time` | The block's timestamp. Judge whether a payment was in time by it, never by when the webhook arrived |
 
 ## Verify the signature

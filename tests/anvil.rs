@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 const ZERO_ADDRESS: &str = "0x0000000000000000000000000000000000000000";
 const FEE_BPS: u16 = 125;
 const REFERENCE: &str = "ORDER-42";
-const FEED: &str = "/v1/projects/shop/addresses";
+const FEED: &str = "/v1/addresses";
 
 struct Anvil {
     url: String,
@@ -143,9 +143,8 @@ async fn register(app: &App, merchant: &str, namespace: &str) -> Value {
         "/v1/projects",
         "",
         Some(json!({
-            "project":"shop","mode":"create2",
-            "recovery_key":{"algorithm":"ed25519","public_key":URL_SAFE_NO_PAD.encode(public)},
-            "create2":{"merchant":merchant,"namespace":namespace},
+            "name":"shop","recovery_public_key":URL_SAFE_NO_PAD.encode(public),
+            "address_source":{"type":"create2","merchant":merchant,"namespace":namespace},
             "altcha":altcha::Payload { challenge, solution }
         })),
         None,
@@ -256,29 +255,29 @@ async fn create2_on_anvil() {
 
     let namespace = format!("0x{}", "91".repeat(32));
     let project = register(&app, merchant, &namespace).await;
-    let key = text(&project["token"]);
-    let (status, before_start) = put(&app, "shop", key, REFERENCE).await;
+    let key = text(&project["access"]["token"]);
+    let (status, before_start) = put(&app, key, REFERENCE).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{before_start}");
     assert_eq!(before_start["error"], "chains_not_ready");
     scan(&app, CHAIN).await;
-    let (status, allocated) = put(&app, "shop", key, REFERENCE).await;
+    let (status, allocated) = put(&app, key, REFERENCE).await;
     assert_eq!(status, StatusCode::CREATED, "{allocated}");
     let index = allocated["index"].as_u64().unwrap();
     let deposit = destination(&allocated, CHAIN);
-    let (status, view) = get(&app, "/v1/projects/shop", key).await;
+    let (status, view) = get(&app, "/v1/project", key).await;
     assert_eq!(status, StatusCode::OK, "{view}");
-    let terms = &view["create2"]["terms"][0];
+    let terms = &view["address_source"]["terms"][0];
     assert_eq!(terms["factory"], factory);
-    assert_eq!(terms["merchant"], merchant);
+    assert_eq!(view["address_source"]["merchant"], merchant);
     assert_eq!(terms["fee_recipient"], RECIPIENT);
     assert_eq!(terms["fee_bps"].as_u64(), Some(u64::from(FEE_BPS)));
-    assert_eq!(view["create2"]["namespace"], namespace);
+    assert_eq!(view["address_source"]["namespace"], namespace);
     let prefix = format!(
         "{}{}{:064x}{}",
-        address_word(text(&terms["merchant"])),
+        address_word(merchant),
         address_word(text(&terms["fee_recipient"])),
         FEE_BPS,
-        &text(&view["create2"]["namespace"])[2..],
+        &text(&view["address_source"]["namespace"])[2..],
     );
     let lookup = calldata(
         "depositAddress((address,address,uint256),bytes32,uint256)",
@@ -294,7 +293,7 @@ async fn create2_on_anvil() {
     let (status, webhook) = send(
         &app,
         "POST",
-        "/v1/projects/shop/webhooks",
+        "/v1/webhooks",
         key,
         Some(json!({"url":url,"events":["seen","confirmed"]})),
         None,
@@ -303,7 +302,7 @@ async fn create2_on_anvil() {
     assert_eq!(status, StatusCode::CREATED, "{webhook}");
 
     let assert_payment = |event: Value, receipt: &Value, asset: &str, amount: u128| {
-        assert_eq!(event["project"], "shop");
+        assert_eq!(event["project_id"], project["project"]["id"]);
         assert_eq!(event["reference"], REFERENCE);
         assert_eq!(event["chain"], CHAIN);
         assert_eq!(event["asset"], asset);
@@ -314,8 +313,8 @@ async fn create2_on_anvil() {
         assert_eq!(event["amount"], amount.to_string());
         assert_eq!(event["block"]["hash"], receipt["blockHash"]);
         assert_eq!(
-            event["block"]["height"],
-            quantity(&receipt["blockNumber"]).to_string()
+            event["block"]["height"].as_u64().map(u128::from),
+            Some(quantity(&receipt["blockNumber"]))
         );
     };
 

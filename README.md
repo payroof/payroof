@@ -6,7 +6,7 @@
   <a href="https://github.com/payroof/payroof/actions/workflows/ci.yml"><img src="https://github.com/payroof/payroof/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://crates.io/crates/payroof"><img src="https://img.shields.io/crates/v/payroof.svg" alt="crates.io"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License: MIT OR Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/version-0.9.1-informational" alt="Version 0.9.1">
+  <img src="https://img.shields.io/badge/version-0.10.0-informational" alt="Version 0.10.0">
 </p>
 
 **Accept crypto payments on EVM chains without ever handing over a spending key.**
@@ -114,7 +114,7 @@ Events of one transfer arrive in order; a dead receiver cannot delay another. Se
 |---|---|
 | Homebrew | `brew install payroof/tap/payroof` |
 | Cargo | `cargo install payroof` |
-| Docker | `docker pull ghcr.io/payroof/payroof:0.9.1` (see [`compose.yaml`](compose.yaml)) |
+| Docker | `docker pull ghcr.io/payroof/payroof:0.10.0` (see [`compose.yaml`](compose.yaml)) |
 | Binaries | [GitHub Releases](https://github.com/payroof/payroof/releases) |
 
 ## Quick start
@@ -135,10 +135,10 @@ With Docker, use `docker compose up -d` instead of the `payroof` command; see
 A webhook body (`from` is the payer):
 
 ```json
-{"id":"evt_...","event":"confirmed","transfer":"tr_...","project":"my-store","reference":"ORDER-42",
+{"id":"evt_...","event":"confirmed","transfer":"tr_...","project_id":"prj_...","reference":"ORDER-42",
  "chain":"eip155:1","asset":"eip155:1/slip44:60","address":"0x...","from":"0x...",
  "transaction":"0x...","amount":"1000000000000000000","index":17,
- "block":{"height":"12345","hash":"0x...","time":"2026-12-26T12:00:00Z"}}
+ "block":{"height":12345,"hash":"0x...","time":"2026-12-26T12:00:00Z"}}
 ```
 
 ## Configuration
@@ -156,7 +156,7 @@ Read it at **[payroof.github.io/payroof](https://payroof.github.io/payroof/)**, 
 | [Webhooks](docs/webhooks.md) | events, signature, repeats and retries |
 | [HTTP API reference](docs/http-api.md) | every route, field, event and error |
 | [Configuration](docs/configuration.md) | chains, RPC failover, addresses, limits, retention |
-| [Deposit contracts](docs/contracts.md) | the `create2` mode |
+| [Deposit contracts](docs/contracts.md) | the `create2` address source |
 | [Operations](docs/operations.md) | Docker, health checks, database, backups, releases |
 | [Architecture and security](docs/architecture.md) | lifecycle, states, delivery, scaling, source layout |
 | [Development](docs/development.md) | building and the checks CI runs |

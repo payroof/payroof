@@ -49,9 +49,10 @@ Your app then asks for access, and you approve it in the Wallet:
 2. You open it in the Wallet and approve it. A pairing lasts five minutes.
 3. The app fetches its token, once, with the pairing's `poll_secret`.
 
+The token also selects the project, so it and the server's address are all your app needs.
+
 ```sh
 export TOKEN=prf_...      # keep it on the server, never in a browser
-export PROJECT=shop       # the name returned with the token
 ```
 
 ## 3. Get an address for an order
@@ -61,12 +62,11 @@ exists, it returns the same addresses.
 
 ```sh
 curl -X PUT -H "Authorization: Bearer $TOKEN" \
-  $PAYROOF/v1/projects/$PROJECT/references/ORDER-42
+  $PAYROOF/v1/references/ORDER-42
 ```
 
 ```json
 {
-  "project": "shop",
   "reference": "ORDER-42",
   "index": 17,
   "watch_until": "2027-01-02T12:00:00Z",
@@ -101,7 +101,7 @@ An account that is topped up many times keeps its address once a first payment o
 ```sh
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"url":"https://shop.example/payroof","events":["seen","confirmed"]}' \
-  $PAYROOF/v1/projects/$PROJECT/webhooks
+  $PAYROOF/v1/webhooks
 ```
 
 Store the `secret` in the answer at once: it is shown only here. Then

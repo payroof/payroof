@@ -46,10 +46,11 @@ CREATE TABLE chain_blocks (
 CREATE TABLE projects (
     id                  INTEGER PRIMARY KEY,
     public_id           TEXT    NOT NULL UNIQUE,
-    project             TEXT    NOT NULL,
+    name                TEXT    NOT NULL,
     -- Ed25519 key that can recover access; one key owns at most one project.
     recovery_public_key BLOB    NOT NULL UNIQUE CHECK (length(recovery_public_key) = 32),
-    mode                TEXT    NOT NULL CHECK (mode IN ('bip32', 'create2')),
+    -- How addresses are made: which of the two tables below has the project's row.
+    address_source      TEXT    NOT NULL CHECK (address_source IN ('bip32', 'create2')),
     -- Indexes are never reused, so every address the project ever had is below this.
     next_address_index  INTEGER NOT NULL DEFAULT 0
                         CHECK (next_address_index BETWEEN 0 AND 2147483648),
@@ -60,12 +61,11 @@ CREATE TABLE projects (
     created_at          INTEGER NOT NULL
 );
 
-CREATE TABLE watch_roots (
-    project_id    INTEGER PRIMARY KEY REFERENCES projects (id),
-    root_json     TEXT    NOT NULL,
-    fingerprint   TEXT    NOT NULL,
-    -- Canonical identity of the extended key, so one root cannot back two projects.
-    root_identity TEXT    NOT NULL UNIQUE
+CREATE TABLE bip32_projects (
+    project_id INTEGER PRIMARY KEY REFERENCES projects (id),
+    xpub       TEXT    NOT NULL,
+    -- Chain code and public key: an xpub with other metadata is still the same key.
+    material   BLOB    NOT NULL UNIQUE CHECK (length(material) = 65)
 );
 
 CREATE TABLE create2_projects (
@@ -75,13 +75,13 @@ CREATE TABLE create2_projects (
 );
 
 -- The terms of index i on a chain are those of the range with the highest from_index <= i.
+-- The hash commits to the project's merchant and to the fee.
 CREATE TABLE create2_terms (
     project_id     INTEGER NOT NULL REFERENCES projects (id),
     chain_id       INTEGER NOT NULL REFERENCES chain_state (id),
     from_index     INTEGER NOT NULL,
     factory        BLOB    NOT NULL CHECK (length(factory) = 20),
     init_code_hash BLOB    NOT NULL CHECK (length(init_code_hash) = 32),
-    merchant       BLOB    NOT NULL CHECK (length(merchant) = 20),
     fee_recipient  BLOB    CHECK (length(fee_recipient) = 20),
     fee_bps        INTEGER NOT NULL CHECK (fee_bps BETWEEN 0 AND 500),
     CHECK ((fee_bps = 0) = (fee_recipient IS NULL)),
@@ -161,8 +161,10 @@ CREATE TABLE server_counters (
 INSERT INTO server_counters (id, unpaid, expired, permanent) VALUES (1, 0, 0, 0);
 
 CREATE TRIGGER immutable_project
-    BEFORE UPDATE OF public_id, project, recovery_public_key, mode ON projects
+    BEFORE UPDATE OF public_id, name, recovery_public_key, address_source ON projects
 BEGIN SELECT RAISE(ABORT, 'immutable_project'); END;
+CREATE TRIGGER immutable_bip32_project BEFORE UPDATE ON bip32_projects
+BEGIN SELECT RAISE(ABORT, 'immutable_bip32_project'); END;
 CREATE TRIGGER immutable_create2_project BEFORE UPDATE ON create2_projects
 BEGIN SELECT RAISE(ABORT, 'immutable_create2_project'); END;
 CREATE TRIGGER immutable_terms BEFORE UPDATE ON create2_terms

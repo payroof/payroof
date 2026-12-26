@@ -123,7 +123,7 @@ pub async fn backfill(app: &crate::App, chain: &crate::config::Chain) -> anyhow:
     let rows = match factory {
         Some(_) => {
             sqlx::query(
-                "SELECT a.id,a.project_id,a.address_index,p.mode FROM addresses a
+                "SELECT a.id,a.project_id,a.address_index,p.address_source FROM addresses a
                  CROSS JOIN projects p ON p.id=a.project_id
                  WHERE a.id>? ORDER BY a.id LIMIT ?",
             )
@@ -145,7 +145,7 @@ pub async fn backfill(app: &crate::App, chain: &crate::config::Chain) -> anyhow:
     let mut projects = std::collections::HashMap::new();
     for record in &rows {
         // A bip32 record has one address on every chain: it is watched already.
-        if record.get::<&str, _>("mode") != "create2" {
+        if record.get::<&str, _>("address_source") != "create2" {
             continue;
         }
         let project_id: i64 = record.get("project_id");

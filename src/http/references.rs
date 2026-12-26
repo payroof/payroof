@@ -42,7 +42,7 @@ pub(super) fn quota(config: &Config, public_id: &str, permanent: i64) -> i64 {
 /// Refuses a new address the disk, the project's quota or the server's limit has no room for.
 async fn admit(app: &App, db: &mut SqliteConnection, project: i64) -> Result<()> {
     if app.disk.low() {
-        return Err(Error(StatusCode::INSUFFICIENT_STORAGE, "storage_low"));
+        return Err(Error::storage("storage_low"));
     }
     let row = sqlx::query("SELECT public_id,unpaid,permanent FROM projects WHERE id=?")
         .bind(project)
@@ -106,13 +106,13 @@ async fn allocate_index(db: &mut SqliteConnection, project: &Project) -> Result<
         }
         let index = u32::try_from(next).map_err(|_| Error::corrupt())?;
         if let Keys::Bip32(key) = &project.keys {
-            match crate::crypto::bip32::derive_evm_address(key, index) {
+            match key.address(index) {
                 Ok(_) => {}
                 Err(DeriveError::InvalidChild) => {
                     next += 1;
                     continue;
                 }
-                Err(_) => return Err(Error::corrupt()),
+                Err(DeriveError::Hardened) => return Err(Error::corrupt()),
             }
         }
         break index;
@@ -154,10 +154,10 @@ async fn extend(
     Ok(until)
 }
 
-/// `PUT /v1/projects/{project}/references/{reference}`.
+/// `PUT /v1/references/{reference}`.
 pub async fn allocate(
     State(app): State<App>,
-    Path((p, reference)): Path<(String, String)>,
+    Path(reference): Path<String>,
     h: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<Value>)> {
@@ -165,9 +165,10 @@ pub async fn allocate(
         return Err(Error::bad("unexpected_body"));
     }
     if !identifiers::reference(&reference) {
-        return Err(Error::bad("invalid_reference"));
+        return Err(Error::bad("invalid_reference")
+            .because("reference: expected 1 to 128 ASCII letters, digits or -._~"));
     }
-    let a = auth::auth(&app, &h, Some(&p), Some(Permission::References)).await?;
+    let a = auth::auth(&app, &h, Some(Permission::References)).await?;
     let mut tx = crate::db::write(&app.db).await?;
     let mut project = Project::load(&mut tx, a.project_id).await?;
     let create2 = matches!(project.keys, Keys::Create2 { .. });
@@ -259,7 +260,7 @@ pub async fn allocate(
     Ok((
         status,
         Json(json!({
-            "project": p, "reference": reference, "index": index,
+            "reference": reference, "index": index,
             "watch_until": watch_until.map(rfc), "destinations": destinations
         })),
     ))

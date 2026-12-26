@@ -9,7 +9,7 @@ Payroof holds **public derivation material only**: it can derive and watch a
 merchant's addresses, but it never sees a key that can spend from them.
 
 ```text
-Wallet  -- project + recovery public key + watch root or deposit terms --> Payroof
+Wallet  -- name + recovery public key + address source --> Payroof
 App     -- pairing request --> Wallet approves explicitly --> one-time access credential
 App     -- reference (e.g. an order) --> Payroof --> one address per chain
 Payroof -- seen / confirmed / orphaned (HMAC-signed) --> app webhook
@@ -18,7 +18,7 @@ Wallet  <-- the addresses that were paid -- Payroof
 
 ## Design
 
-- **Watch-only**: a BIP-32 public key, or CREATE2 terms ([contracts](contracts.md)). The
+- **Watch-only**: an extended public key (BIP-32), or CREATE2 terms ([contracts](contracts.md)). The
   Wallet computes every address itself and can check what Payroof says.
 - **Not an archive**: Payroof hands out an address, watches it and reports payments. What can
   no longer matter is deleted; the shop keeps its history and the chain is the final truth.
@@ -125,7 +125,7 @@ page cache, incremental auto-vacuum and a size-limited WAL; see [`src/db.rs`](..
 | Path | Contents |
 |---|---|
 | `src/config` | the configuration file and its validation |
-| `src/domain` | identifiers, assets, watch roots, access permissions |
+| `src/domain` | identifiers, assets, access permissions |
 | `src/crypto` | BIP-32 and CREATE2 derivation, cursors, recovery message, webhook signing |
 | `src/records` | address records: their keys and terms, watching, keeping, backfill |
 | `src/security` | rate limits, trusted proxies, secrets |

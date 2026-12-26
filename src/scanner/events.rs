@@ -17,7 +17,7 @@ pub(super) async fn record(
 ) -> anyhow::Result<()> {
     let r = sqlx::query(
         "SELECT t.project_id,t.asset,t.address,t.sender,t.transaction_id,t.amount,t.block_height,
-                t.block_hash,t.block_time,p.project,a.reference,a.address_index,c.chain
+                t.block_hash,t.block_time,p.public_id,a.reference,a.address_index,c.chain
          FROM transfers t
          JOIN projects p ON p.id=t.project_id
          JOIN addresses a ON a.id=t.record_id
@@ -29,7 +29,7 @@ pub(super) async fn record(
     let event_id = id("evt_")?;
     let payload = json!({
         "id": event_id, "event": event, "transfer": transfer,
-        "project": r.get::<String,_>("project"),
+        "project_id": r.get::<String,_>("public_id"),
         "reference": r.get::<String,_>("reference"),
         "chain": r.get::<String,_>("chain"),
         "asset": r.get::<String,_>("asset"),
@@ -39,7 +39,7 @@ pub(super) async fn record(
         "amount": r.get::<String,_>("amount"),
         "index": r.get::<i64,_>("address_index"),
         "block": {
-            "height": r.get::<i64,_>("block_height").to_string(),
+            "height": r.get::<i64,_>("block_height"),
             "hash": r.get::<String,_>("block_hash"),
             "time": rfc(r.get("block_time"))
         }

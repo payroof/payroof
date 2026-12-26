@@ -53,14 +53,15 @@ pub async fn prepare(db: &SqlitePool, config: &Config) -> anyhow::Result<()> {
         }
     }
     for (id, project) in &config.projects {
-        let mode: Option<String> =
-            sqlx::query_scalar("SELECT mode FROM projects WHERE public_id=?")
+        let source: Option<String> =
+            sqlx::query_scalar("SELECT address_source FROM projects WHERE public_id=?")
                 .bind(id)
                 .fetch_optional(&mut *tx)
                 .await?;
-        let mode = mode.ok_or_else(|| anyhow::anyhow!("[projects.{id}]: unknown project id"))?;
+        let source =
+            source.ok_or_else(|| anyhow::anyhow!("[projects.{id}]: unknown project id"))?;
         anyhow::ensure!(
-            project.fee_bps.is_none() || mode == "create2",
+            project.fee_bps.is_none() || source == "create2",
             "[projects.{id}]: fee_bps applies to create2 projects only"
         );
     }

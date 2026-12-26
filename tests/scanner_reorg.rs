@@ -192,7 +192,7 @@ async fn app(rpc: &FakeRpc, database: Option<&std::path::Path>) -> App {
 /// One `bip32` project whose record `order` is watched at [`ADDRESS`].
 async fn seed(app: &App) {
     for sql in [
-        "INSERT INTO projects(id,public_id,project,recovery_public_key,mode,unpaid,created_at) VALUES(1,'prj_1','main',zeroblob(32),'bip32',1,0)",
+        "INSERT INTO projects(id,public_id,name,recovery_public_key,address_source,unpaid,created_at) VALUES(1,'prj_1','main',zeroblob(32),'bip32',1,0)",
         "INSERT INTO addresses(id,project_id,address_index,reference,watch_until) VALUES(1,1,0,'order',9999999999)",
         "UPDATE server_counters SET unpaid=1",
         "UPDATE chain_state SET start_height=1,next_height=1",
@@ -355,7 +355,7 @@ async fn native_and_erc20_seen_confirmed_exact_strings_and_duplicate_observation
         let payload: Value = serde_json::from_str(&payload).unwrap();
         assert!(payload["transfer"].as_str().is_some_and(|t| !t.is_empty()));
         assert_eq!(payload["amount"], json!(AMOUNT));
-        assert_eq!(payload["block"]["height"], json!("1"));
+        assert_eq!(payload["block"]["height"], json!(1));
         assert_eq!(payload["block"]["hash"], hash(1));
         assert_eq!(payload["block"]["time"], "2027-01-15T08:00:01Z");
         assert_eq!(payload["index"], json!(0));

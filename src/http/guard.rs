@@ -32,7 +32,7 @@ fn rate_bucket(l: &crate::config::Limits, method: &Method, segments: &[&str]) ->
         ["v1", "altcha"] => (Bucket::Challenge, l.challenge_per_minute),
         ["v1", "pairings"] => (Bucket::CreatePairing, l.pairing_per_minute),
         ["v1", "recovery"] | ["v1", "recovery", _] => (Bucket::Recovery, l.recovery_per_minute),
-        ["v1", "projects", _, "addresses"] if method == Method::GET => {
+        ["v1", "addresses"] if method == Method::GET => {
             (Bucket::AddressReads, l.address_reads_per_minute)
         }
         _ if method == Method::GET => (Bucket::Reads, l.reads_per_minute),
@@ -117,11 +117,11 @@ pub(super) async fn guard(State(app): State<App>, req: Request, next: Next) -> R
         };
         let b = to_bytes(body, max_body)
             .await
-            .map_err(|_| error::Error(StatusCode::PAYLOAD_TOO_LARGE, "body_too_large"))?;
+            .map_err(|_| error::Error::new(StatusCode::PAYLOAD_TOO_LARGE, "body_too_large"))?;
         let req = Request::from_parts(parts, Body::from(b));
         tokio::time::timeout(REQUEST_TIMEOUT, next.run(req))
             .await
-            .map_err(|_| error::Error(StatusCode::REQUEST_TIMEOUT, "request_timeout"))
+            .map_err(|_| error::Error::new(StatusCode::REQUEST_TIMEOUT, "request_timeout"))
     }
     .await
     .unwrap_or_else(IntoResponse::into_response);

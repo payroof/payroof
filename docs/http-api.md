@@ -19,15 +19,15 @@ Every route, request and response of the Payroof API. New to it? Start with
 | GET | `/readyz` | none | 200 |
 | GET | `/v1/altcha?purpose=project\|pairing\|recovery` | none | 200 |
 | POST | `/v1/projects` | ALTCHA `project` | 201 |
-| GET | `/v1/projects/{project}` | P, any permission | 200 |
-| PUT | `/v1/projects/{project}/references/{order_id}` | P, `references` | 201 new / 200 existing |
-| GET | `/v1/projects/{project}/addresses` | P, `addresses` | 200 |
-| GET | `/v1/projects/{project}/access` | P, `access` | 200 |
-| POST | `/v1/projects/{project}/access` | P, `access` | 201 |
-| DELETE | `/v1/projects/{project}/access/{id}` | P, `access` | 204 |
-| GET | `/v1/projects/{project}/webhooks` | P, `webhooks` | 200 |
-| POST | `/v1/projects/{project}/webhooks` | P, `webhooks` | 201 |
-| DELETE | `/v1/projects/{project}/webhooks/{id}` | P, `webhooks` | 204 |
+| GET | `/v1/project` | P, any permission | 200 |
+| PUT | `/v1/references/{reference}` | P, `references` | 201 new / 200 existing |
+| GET | `/v1/addresses` | P, `addresses` | 200 |
+| GET | `/v1/access` | P, `access` | 200 |
+| POST | `/v1/access` | P, `access` | 201 |
+| DELETE | `/v1/access/{id}` | P, `access` | 204 |
+| GET | `/v1/webhooks` | P, `webhooks` | 200 |
+| POST | `/v1/webhooks` | P, `webhooks` | 201 |
+| DELETE | `/v1/webhooks/{id}` | P, `webhooks` | 204 |
 | POST | `/v1/pairings` | ALTCHA `pairing` | 201 |
 | GET | `/v1/pairings/{id}` | none: metadata | 200 |
 | PUT | `/v1/pairings/{id}` | P, `access`, **empty body** | 204 |
@@ -37,12 +37,13 @@ Every route, request and response of the Payroof API. New to it? Start with
 
 Exactly four immutable permissions exist: `references`, `addresses`, `webhooks`,
 `access`. Initial and recovered credentials have all four. Delegated credentials
-are issued through Pairing.
+are issued through Pairing. A token belongs to one project, so no route names the project.
 
 Payroof hands out an address, watches it and reports payments. It is not a payment archive:
 the shop keeps the history of its orders and payments, and the blockchain is the final truth.
 
-JSON bodies require `Content-Type: application/json`. Unknown request fields are
+Every list is an object with `items`; a list that comes in pages also has `next_cursor` and
+`has_more`. JSON bodies require `Content-Type: application/json`. Unknown request fields are
 rejected. Examples use placeholders for generated values and abbreviate ALTCHA
 `parameters` as `{}` in request examples: fill it with the entire issued object.
 Binary keys and signatures
@@ -99,34 +100,25 @@ purpose-bound and durably single-use. Optional ALTCHA fields must be preserved.
 
 ## Projects
 
-A project chooses at creation how its addresses are made. The mode never changes.
+A project chooses at creation where its addresses come from. The address source never changes.
 
-| `mode` | An address is | Spending |
+| `address_source.type` | An address is | Spending |
 |---|---|---|
-| `bip32` | child `index` of a public BIP-32 key | the Wallet signs with the child's private key |
+| `bip32` | child `index` of an extended public key | the Wallet signs with the child's private key |
 | `create2` | a deposit contract at a CREATE2 address computed from public terms | the merchant sweeps it through the factory ([contracts](contracts.md)) |
 
-Both modes work on every configured EVM chain, for native coins and ERC-20 tokens. `create2`
+Both work on every configured EVM chain, for native coins and ERC-20 tokens. `create2`
 is offered on a chain only when a factory is configured for it.
 
-`POST /v1/projects` with `mode: "bip32"`:
+`POST /v1/projects`:
 
 ```json
 {
-  "project": "shop",
-  "recovery_key": {
-    "algorithm": "ed25519",
-    "public_key": "<32-byte key>"
-  },
-  "mode": "bip32",
-  "watch_root": {
-    "family": "eip155",
-    "path": "m/44'/60'/0'/1",
-    "key": {
-      "algorithm": "bip32-secp256k1",
-      "public_key": "<33-byte compressed SEC1 key>",
-      "chain_code": "<32 bytes>"
-    }
+  "name": "shop",
+  "recovery_public_key": "<32-byte Ed25519 key, base64url>",
+  "address_source": {
+    "type": "bip32",
+    "xpub": "xpub..."
   },
   "altcha": {
     "challenge": {
@@ -141,78 +133,70 @@ is offered on a chain only when a factory is configured for it.
 }
 ```
 
-With `mode: "create2"`, `create2` replaces `watch_root`:
+With deposit contracts, `address_source` is:
 
 ```json
 {
-  "project": "shop",
-  "recovery_key": {
-    "algorithm": "ed25519",
-    "public_key": "<32-byte key>"
+  "type": "create2",
+  "namespace": "0x<32 bytes>",
+  "merchant": "0x<20 bytes>"
+}
+```
+
+The answer is the project and its first credential. Every request that ends with a new
+credential for a project (creation, [pairing](#pairing-one-resource-two-actors),
+[recovery](#recovery)) answers with the same two objects:
+
+```json
+{
+  "project": {
+    "id": "prj_...",
+    "name": "shop"
   },
-  "mode": "create2",
-  "create2": {
-    "namespace": "0x<32 bytes>",
-    "merchant": "0x<20 bytes>"
-  },
-  "altcha": {
-    "challenge": {
-      "parameters": {},
-      "signature": "..."
-    },
-    "solution": {
-      "counter": 42,
-      "derivedKey": "..."
-    }
+  "access": {
+    "id": "acc_...",
+    "name": "First wallet",
+    "permissions": [
+      "references",
+      "addresses",
+      "webhooks",
+      "access"
+    ],
+    "created_at": "2026-12-27T00:00:00Z",
+    "token": "prf_..."
   }
 }
 ```
 
-The answer:
-
-```json
-{
-  "id": "prj_...",
-  "project": "shop",
-  "token": "prf_...",
-  "permissions": [
-    "references",
-    "addresses",
-    "webhooks",
-    "access"
-  ]
-}
-```
-
-- `id` is unique on the server. Project names are labels and are **not** unique; server
-  configuration for a project (`[projects.<id>]`) refers to the `id`. Authorization comes only
-  from the bearer token.
-- `bip32`: the path must be `m/44'/60'/<canonical slot>'/1`, with slot below 2³¹: payment
-  addresses get a branch of their own, apart from the account's addresses (`…'/0/<index>`).
+- `id` is unique on the server. A project's `name` is a label and **not** unique; server
+  configuration for a project (`[projects.<id>]`) and webhooks refer to the `id`. No route takes
+  either: **the bearer token selects the project**.
+- `name` is 1–63 lowercase ASCII letters, digits and hyphens, with a letter or digit at both ends.
+- `bip32`: `xpub` is the standard BIP-32 text (`xpub…`, mainnet version bytes) of
+  `m/44'/60'/<account>'/1`, so any BIP-32 library can produce it. The address of index `i` is its
+  non-hardened child `i`. The key must have depth 4 and child number 1: payment addresses get a
+  branch of their own, apart from the account's addresses (`…'/0/<index>`).
 - `create2`: `namespace` is 32 bytes the Wallet derives from its seed and account number;
   `merchant` is the only address that can sweep and that receives the money. It must not be zero.
-- The recovery public key must be a nonweak Ed25519 key. Keep its private key offline. Recovery
-  keys, watch roots and namespaces cannot be registered twice (`project_exists`,
-  `watch_root_in_use`, `namespace_in_use`), even under another name or path.
-- Project names are 1–63 lowercase ASCII letters/digits/hyphens and start and end alphanumeric.
+- The recovery public key must be a nonweak Ed25519 key. Keep its private key offline.
+- A recovery key and an address source belong to one project: using one again is 409
+  `project_exists` or 409 `address_source_in_use`, also under another name.
 - When the server's `registration` is `invite`, the body also needs `"invite":"inv_..."`, a
   one-time code from the operator (403 `invite_required`, 403 `invalid_invite`,
   409 `invite_used`). When it is `closed`, creation is 403 `registration_closed`. A code sent
   to an `open` server is refused as `invalid_invite` rather than silently ignored.
 
-`GET /v1/projects/shop` for a `bip32` project:
+`GET /v1/project` returns the project of the token:
 
 ```json
 {
   "id": "prj_...",
-  "project": "shop",
-  "mode": "bip32",
-  "next_address_index": 18,
-  "watch_root": {
-    "family": "eip155",
-    "path": "m/44'/60'/0'/1",
+  "name": "shop",
+  "address_source": {
+    "type": "bip32",
     "fingerprint": "sha256:..."
   },
+  "next_address_index": 18,
   "chains": [
     {
       "id": "eip155:1",
@@ -230,48 +214,48 @@ The answer:
   ],
   "quota": {
     "unpaid": 5,
-    "limit": 10130,
+    "unpaid_limit": 10130,
     "permanent": 13
   },
-  "created_at": "2026-12-26T00:00:00Z"
+  "created_at": "2026-12-27T00:00:00Z"
 }
 ```
 
-A `create2` project has `create2` instead of `watch_root`:
+The `address_source` of a `create2` project:
 
 ```json
 {
-  "create2": {
-    "namespace": "0x...",
-    "merchant": "0x...",
-    "terms": [
-      {
-        "chain": "eip155:1",
-        "from_index": 0,
-        "factory": "0x...",
-        "init_code_hash": "0x...",
-        "merchant": "0x...",
-        "fee_recipient": null,
-        "fee_bps": 0
-      },
-      {
-        "chain": "eip155:1",
-        "from_index": 12,
-        "factory": "0x...",
-        "init_code_hash": "0x...",
-        "merchant": "0x...",
-        "fee_recipient": "0x...",
-        "fee_bps": 100
-      }
-    ]
-  }
+  "type": "create2",
+  "namespace": "0x...",
+  "merchant": "0x...",
+  "terms": [
+    {
+      "chain": "eip155:1",
+      "from_index": 0,
+      "factory": "0x...",
+      "init_code_hash": "0x...",
+      "fee_recipient": null,
+      "fee_bps": 0
+    },
+    {
+      "chain": "eip155:1",
+      "from_index": 12,
+      "factory": "0x...",
+      "init_code_hash": "0x...",
+      "fee_recipient": "0x...",
+      "fee_bps": 100
+    }
+  ]
 }
 ```
 
+- `fingerprint` is the hex SHA-256 of the last 65 bytes of the serialized `xpub` (chain code, then
+  public key), which is all the addresses follow from. It identifies the key without revealing the
+  project's addresses to every credential.
 - `next_address_index` is the first index never issued: every address the project ever had has a
   lower index. A Wallet can therefore check all of them without Payroof.
-- `quota.unpaid` counts unpaid addresses whose `watch_until` has not passed, `quota.limit` is how
-  many the project may have, and `quota.permanent` the addresses kept for good.
+- `quota.unpaid` counts unpaid addresses whose `watch_until` has not passed, `quota.unpaid_limit`
+  is how many the project may have, and `quota.permanent` the addresses kept for good.
 - `terms` are immutable ranges, ordered by configured chain and then `from_index`. The terms of
   index `i` on a chain are those of the range with the highest `from_index` that is not above `i`. The first range of a chain starts
   at 0. When the operator changes the fee or the factory, the next new address opens a new range in the
@@ -283,16 +267,15 @@ A `create2` project has `create2` instead of `watch_root`:
 - `retain_minimum` is in the asset's smallest unit; see [the lifetime of an address](#the-lifetime-of-an-address).
 - Projects cannot add chains or assets; the deployment configuration defines them.
 
-Future address families (Bitcoin, Tron, TON) are not implemented. Namespaced chain and asset
-identifiers and `destinations[]` are the extension boundary.
+Future address families (Bitcoin, Tron, TON) are not implemented. New `address_source` types,
+namespaced chain and asset identifiers and `destinations[]` are the extension boundary.
 
 ## References
 
-`PUT /v1/projects/shop/references/ORDER-42`, empty body:
+`PUT /v1/references/ORDER-42`, empty body:
 
 ```json
 {
-  "project": "shop",
   "reference": "ORDER-42",
   "index": 17,
   "watch_until": "2027-01-02T12:00:00Z",
@@ -315,7 +298,7 @@ identifiers and `destinations[]` are the extension boundary.
 - A chain added to the server later can add a destination to an existing order. An address already
   returned for a chain never changes. A new chain appears once Payroof has recorded the height it
   scans from, so a payment to a returned address is never missed.
-- `order_id` is a case-sensitive opaque identifier (1–128 ASCII letters/digits or `-._~`).
+- The reference is a case-sensitive opaque identifier (1–128 ASCII letters/digits or `-._~`).
 
 New references are refused, while repeats keep working, with:
 
@@ -336,14 +319,14 @@ New references are refused, while repeats keep working, with:
 - **Permanent** addresses are watched for good, on every chain of the project. An address becomes permanent when one
   transfer of at least the asset's `retain_minimum` is confirmed. Smaller transfers are reported by webhook
   but do not keep the address.
-- **After the deletion** the same `order_id` gets a **new index and new addresses**. `PUT` is idempotent
+- **After the deletion** the same reference gets a **new index and new addresses**. `PUT` is idempotent
   only while the record exists. A payment to the deleted address causes **no webhook**: the money is
   still controlled by the merchant, but only the Wallet's full check finds it. Show a buyer an
   address only while the order can be paid, and call `PUT` again before showing it later.
 
 ## Addresses
 
-`GET /v1/projects/shop/addresses?limit=200&cursor=<opaque>` lists where the project was paid, so
+`GET /v1/addresses?limit=200&cursor=<opaque>` lists where the project was paid, so
 a Wallet can find its money quickly:
 
 ```json
@@ -358,14 +341,14 @@ a Wallet can find its money quickly:
       "index": 17
     }
   ],
-  "next": "<opaque>",
+  "next_cursor": "<opaque>",
   "has_more": false
 }
 ```
 
 - One item per (chain, index) on which a transfer of at least `retain_minimum` was confirmed, in the order
   this happened. An item never changes, moves or disappears.
-- `next` is always returned, also with an empty page. Store it: passing it later returns only
+- `next_cursor` is always returned, also with an empty page. Store it: passing it later as `cursor` returns only
   what was added since. It is authenticated and bound to the project (`invalid_cursor` otherwise).
 - `limit` is 1–1000 (default 200, at most the server's `address_page`; else `invalid_page`). The route has its own rate limit.
 - The list does not contain smaller payments or payments that arrived after an address was
@@ -373,11 +356,11 @@ a Wallet can find its money quickly:
 
 ## Access
 
-`GET /v1/projects/shop/access` lists the live credentials, ordered by creation:
+`GET /v1/access` lists the live credentials, ordered by creation:
 
 ```json
 {
-  "access": [
+  "items": [
     {
       "id": "acc_...",
       "name": "First wallet",
@@ -397,11 +380,11 @@ Revoked credentials are not listed and bearer secrets are never included (they a
 30 days after revocation). A Project holds at most 100 live credentials; creating or delegating (pairing) more is
 409 `access_limit` until one is revoked. Recovery is exempt, so the owner can always get back
 in to revoke.
-`DELETE /v1/projects/shop/access/acc_...` permanently revokes that credential
+`DELETE /v1/access/acc_...` permanently revokes that credential
 (204, idempotent). Unknown IDs and IDs of other Projects return 404. Both routes
 require `access`.
 
-`POST /v1/projects/shop/access` with `{"name":"Cashier","permissions":["references","addresses"]}`
+`POST /v1/access` with `{"name":"Cashier","permissions":["references","addresses"]}`
 issues a credential (201):
 
 ```json
@@ -461,30 +444,24 @@ The answer:
 ```json
 {
   "id": "pair_...",
-  "poll_secret": "pairsec_...",
-  "url": "https://api.example.com/v1/pairings/pair_...",
-  "expires_in": 300,
-  "interval": 5
-}
-```
-
-Names follow the same rules as access credential names (1–100 bytes, no control
-characters or surrounding whitespace). Permissions must be a nonempty, duplicate-free subset
-of the four permissions. Treat the name as **untrusted text**, not an identity.
-Viewing the URL does not approve or retrieve anything. `GET` returns:
-
-```json
-{
-  "id": "pair_...",
   "name": "Store integration",
   "permissions": [
     "references",
     "webhooks"
   ],
   "status": "pending",
-  "expires_at": "2026-10-08T00:05:00Z"
+  "expires_at": "2026-10-08T00:05:00Z",
+  "url": "https://api.example.com/v1/pairings/pair_...",
+  "poll_secret": "pairsec_...",
+  "retry_after": 5
 }
 ```
+
+Names follow the same rules as access credential names (1–100 bytes, no control
+characters or surrounding whitespace). Permissions must be a nonempty, duplicate-free subset
+of the four permissions. Treat the name as **untrusted text**, not an identity.
+Viewing the URL does not approve or retrieve anything. `GET` returns the same object without
+`url`, `poll_secret` and `retry_after`.
 
 `PUT` requires a live Project credential with `access` that holds every requested
 permission (otherwise 403 `permission_denied`), infers the Project from that
@@ -497,16 +474,24 @@ With the poll secret as bearer, `POST /v1/pairings/{id}/token` returns 202
 ```json
 {
   "status": "approved",
-  "project": "shop",
-  "token": "prf_...",
-  "permissions": [
-    "references",
-    "webhooks"
-  ]
+  "project": {
+    "id": "prj_...",
+    "name": "shop"
+  },
+  "access": {
+    "id": "acc_...",
+    "name": "Store integration",
+    "permissions": [
+      "references",
+      "webhooks"
+    ],
+    "created_at": "2026-10-08T00:01:00Z",
+    "token": "prf_..."
+  }
 }
 ```
 
-Poll no faster than every five seconds. An invalid poll secret returns 401.
+Poll no faster than every `retry_after` seconds. An invalid poll secret returns 401.
 The poll secret is returned only at creation and stored hashed.
 Retrieval is transactional and single-use, and the approving token must still
 be live. Pairing issues **a credential with exactly the requested permissions**.
@@ -519,10 +504,7 @@ most one Project, so the key alone selects it; an unknown key is `404 not_found`
 
 ```json
 {
-  "recovery_key": {
-    "algorithm": "ed25519",
-    "public_key": "<32-byte key>"
-  },
+  "recovery_public_key": "<32-byte Ed25519 key, base64url>",
   "altcha": {
     "challenge": {
       "parameters": {},
@@ -536,7 +518,7 @@ most one Project, so the key alone selects it; an unknown key is `404 not_found`
 }
 ```
 
-→ `{"id":"rcv_...","challenge":"<random base64url nonce>","expires_in":120}`
+→ `{"id":"rcv_...","challenge":"<random base64url nonce>","expires_at":"2026-10-08T00:02:00Z"}`
 
 Sign these exact UTF-8 bytes with the corresponding Ed25519 private key, including
 the final newline. Origin is the configured `origin`, or one of its configured
@@ -552,20 +534,8 @@ payroof-recovery-v2\n<origin>\n<id>\n<challenge>\n
 {"signature":"<64-byte Ed25519 signature>","name":"Recovered wallet"}
 ```
 
-The answer:
-
-```json
-{
-  "project": "shop",
-  "token": "prf_...",
-  "permissions": [
-    "references",
-    "addresses",
-    "webhooks",
-    "access"
-  ]
-}
-```
+The answer is the project and a new credential with all four permissions, as in
+[project creation](#projects).
 
 Project and public key are loaded from the challenge, never selected at completion;
 the Project's name is returned only here, after the signature proves the key.
@@ -575,7 +545,7 @@ use the recovered token to inspect and revoke compromised access.
 
 ## Webhooks
 
-`POST /v1/projects/shop/webhooks`:
+`POST /v1/webhooks`:
 
 ```json
 {"url":"https://receiver.example/payroof","events":["seen","confirmed"]}
@@ -591,6 +561,7 @@ The answer:
     "seen",
     "confirmed"
   ],
+  "created_at": "2026-10-08T00:00:00Z",
   "secret": "whsec_..."
 }
 ```
@@ -599,11 +570,11 @@ Store the secret immediately. It is returned once. Events must be nonempty and u
 from `seen` and `confirmed`; `orphaned` [comes with `seen`](webhooks.md#events). Maximum 10
 webhooks per Project.
 
-`GET /v1/projects/shop/webhooks`:
+`GET /v1/webhooks`:
 
 ```json
 {
-  "webhooks": [
+  "items": [
     {
       "id": "wh_...",
       "url": "https://receiver.example/payroof",
@@ -617,7 +588,7 @@ webhooks per Project.
 }
 ```
 
-`DELETE /v1/projects/shop/webhooks/wh_...` → 204. Unknown IDs → 404. To change
+`DELETE /v1/webhooks/wh_...` → 204. Unknown IDs → 404. To change
 URL/events, create the replacement subscription, then delete the existing one.
 
 The payload, the signature, the order of events and the retries are described in
@@ -628,18 +599,18 @@ The payload, the signature, the order of events and the retries are described in
 Errors are JSON, including unmatched routes and method failures:
 
 ```json
-{"error":"permission_denied","message":"permission denied","request_id":"req_..."}
+{"error":"invalid_address_source","message":"address_source.xpub: not Base58Check","request_id":"req_..."}
 ```
 
 | HTTP | Public codes |
 |---|---|
-| 400 | `invalid_json`, `invalid_request`, `invalid_purpose`, `invalid_altcha`, `invalid_project`, `invalid_recovery_key`, `unsupported_family`, `invalid_watch_root`, `invalid_create2`, `invalid_reference`, `invalid_permissions`, `invalid_name`, `invalid_page`, `invalid_cursor`, `invalid_events`, `invalid_webhook_url`, `unexpected_body` |
+| 400 | `invalid_json`, `invalid_request`, `invalid_purpose`, `invalid_altcha`, `invalid_recovery_key`, `invalid_address_source`, `invalid_reference`, `invalid_permissions`, `invalid_name`, `invalid_page`, `invalid_cursor`, `invalid_events`, `invalid_webhook_url`, `unexpected_body` |
 | 401 | `unauthorized`, `invalid_signature` |
-| 403 | `forbidden` (wrong Project), `permission_denied`, `registration_closed`, `invite_required`, `invalid_invite` |
+| 403 | `permission_denied`, `registration_closed`, `invite_required`, `invalid_invite` |
 | 404 | `not_found` |
 | 405 | `invalid_request` (method not allowed) |
 | 408 | `request_timeout` |
-| 409 | `conflict`, `project_exists`, `watch_root_in_use`, `namespace_in_use`, `invite_used`, `address_quota_exceeded`, `altcha_replayed`, `derivation_exhausted`, `pairing_unavailable`, `pairing_approver_revoked`, `webhook_limit`, `access_limit` |
+| 409 | `conflict`, `project_exists`, `address_source_in_use`, `invite_used`, `address_quota_exceeded`, `altcha_replayed`, `derivation_exhausted`, `pairing_unavailable`, `pairing_approver_revoked`, `webhook_limit`, `access_limit` |
 | 410 | `pairing_expired`, `pairing_consumed`, `recovery_challenge_expired`, `recovery_consumed` |
 | 413 | `body_too_large` |
 | 429 | `rate_limited`, `slow_down` (with `Retry-After: 5`) |
@@ -648,11 +619,12 @@ Errors are JSON, including unmatched routes and method failures:
 | 507 | `storage_low` (creation is paused to keep a disk reserve), `storage_full` (nothing was written; retry) |
 
 Framework query/path rejections retain their HTTP status and use `invalid_request`.
-Use status/code rather than message text. Error responses never expose SQL, keys,
+Branch on the status and `error`: `message` is for people. For a refused field it names the field
+and the reason. Error responses never expose SQL, keys,
 or stack traces. Request IDs support log correlation.
 
-* Bearer tokens are opaque, hashed at rest, revocable, and Project-scoped. Path
-  names do not authorize access. Permission corruption fails closed.
+* Bearer tokens are opaque, hashed at rest, revocable, and Project-scoped. They
+  alone select the project. Permission corruption fails closed.
 * Webhook secrets are encrypted at rest with per-webhook authenticated context.
 * Production requires HTTPS origin/RPCs. Webhooks require HTTPS on port 443,
   public DNS addresses, no credentials/fragments, no redirects/proxy inheritance;

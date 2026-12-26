@@ -13,7 +13,6 @@ pub struct Term {
     pub from_index: i64,
     pub factory: [u8; 20],
     pub init_code_hash: [u8; 32],
-    pub merchant: [u8; 20],
     pub fee_recipient: Option<[u8; 20]>,
     pub fee_bps: u16,
 }
@@ -29,7 +28,7 @@ impl Term {
 
     pub(super) async fn load(db: &mut SqliteConnection, project: i64) -> anyhow::Result<Vec<Self>> {
         sqlx::query(
-            "SELECT chain_id,from_index,factory,init_code_hash,merchant,fee_recipient,fee_bps
+            "SELECT chain_id,from_index,factory,init_code_hash,fee_recipient,fee_bps
              FROM create2_terms WHERE project_id=? ORDER BY chain_id,from_index",
         )
         .bind(project)
@@ -42,7 +41,6 @@ impl Term {
                 from_index: r.get("from_index"),
                 factory: bytes(r, "factory")?,
                 init_code_hash: bytes(r, "init_code_hash")?,
-                merchant: bytes(r, "merchant")?,
                 fee_recipient: r
                     .get::<Option<Vec<u8>>, _>("fee_recipient")
                     .map(|v| v.as_slice().try_into())
@@ -60,15 +58,14 @@ impl Term {
     ) -> anyhow::Result<()> {
         sqlx::query(
             "INSERT INTO create2_terms
-             (project_id,chain_id,from_index,factory,init_code_hash,merchant,fee_recipient,fee_bps)
-             VALUES(?,?,?,?,?,?,?,?)",
+             (project_id,chain_id,from_index,factory,init_code_hash,fee_recipient,fee_bps)
+             VALUES(?,?,?,?,?,?,?)",
         )
         .bind(project)
         .bind(self.chain_id)
         .bind(self.from_index)
         .bind(&self.factory[..])
         .bind(&self.init_code_hash[..])
-        .bind(&self.merchant[..])
         .bind(self.fee_recipient.as_ref().map(|r| &r[..]))
         .bind(i64::from(self.fee_bps))
         .execute(db)
@@ -112,7 +109,6 @@ pub fn current_term(
         from_index: 0,
         factory,
         init_code_hash: create2::init_code_hash(&merchant, fee_recipient.as_ref(), fee_bps),
-        merchant,
         fee_recipient,
         fee_bps,
     })

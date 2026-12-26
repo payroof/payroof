@@ -14,7 +14,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::Row;
 /// Body of webhook creation.
@@ -24,6 +24,21 @@ pub struct Create {
     url: String,
     events: Vec<String>,
 }
+/// A subscription as the API shows it.
+#[derive(Serialize)]
+pub struct Webhook {
+    id: String,
+    url: String,
+    events: Vec<String>,
+    created_at: String,
+}
+/// A new subscription with its signing secret, which is never shown again.
+#[derive(Serialize)]
+pub struct CreatedWebhook {
+    #[serde(flatten)]
+    webhook: Webhook,
+    secret: String,
+}
 const MAX_WEBHOOKS: i64 = 10;
 fn validate(events: &[String]) -> Result<()> {
     if events.is_empty()
@@ -31,7 +46,8 @@ fn validate(events: &[String]) -> Result<()> {
         || events.iter().any(|e| e != "seen" && e != "confirmed")
         || events.len() == 2 && events[0] == events[1]
     {
-        return Err(Error::bad("invalid_events"));
+        return Err(Error::bad("invalid_events")
+            .because("events: expected `seen`, `confirmed` or both, each once"));
     }
     Ok(())
 }
@@ -39,18 +55,22 @@ fn validate(events: &[String]) -> Result<()> {
 pub fn aad(id: &str) -> String {
     format!("payroof:v1:webhook:{id}:secret")
 }
-/// `POST /v1/projects/{project}/webhooks`: subscribes a URL; the secret is shown once.
+/// `POST /v1/webhooks`: subscribes a URL; the secret is shown once.
 pub async fn create(
     State(app): State<App>,
-    Path(p): Path<String>,
     h: HeaderMap,
     CheckedJson(b): CheckedJson<Create>,
-) -> Result<(StatusCode, Json<Value>)> {
-    let a = auth::auth(&app, &h, Some(&p), Some(Permission::Webhooks)).await?;
+) -> Result<(StatusCode, Json<CreatedWebhook>)> {
+    let a = auth::auth(&app, &h, Some(Permission::Webhooks)).await?;
     validate(&b.events)?;
     crate::delivery::ssrf::validate_webhook(&b.url, app.config.development)
         .await
-        .map_err(|_| Error::bad("invalid_webhook_url"))?;
+        .map_err(|_| {
+            // Not the exact reason: it would tell what a private name resolves to.
+            Error::bad("invalid_webhook_url").because(
+                "url: expected a public HTTPS URL on port 443 without credentials or a fragment",
+            )
+        })?;
     let mut tx = crate::db::write(&app.db).await?;
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM webhooks WHERE project_id=?")
         .bind(a.project_id)
@@ -61,6 +81,7 @@ pub async fn create(
     }
     let secret = id("whsec_")?;
     let id = id("wh_")?;
+    let created_at = now();
     sqlx::query(
         "INSERT INTO webhooks
          (id,project_id,url,events_json,secret_ciphertext,created_at)
@@ -71,47 +92,52 @@ pub async fn create(
     .bind(&b.url)
     .bind(serde_json::to_string(&b.events)?)
     .bind(seal(&app.master, aad(&id).as_bytes(), secret.as_bytes())?)
-    .bind(now())
+    .bind(created_at)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok((
         StatusCode::CREATED,
-        Json(json!({"id":id,"url":b.url,"events":b.events,"secret":secret})),
+        Json(CreatedWebhook {
+            webhook: Webhook {
+                id,
+                url: b.url,
+                events: b.events,
+                created_at: rfc(created_at),
+            },
+            secret,
+        }),
     ))
 }
-/// `GET /v1/projects/{project}/webhooks`: subscriptions, never their secrets.
-pub async fn list(
-    State(app): State<App>,
-    Path(p): Path<String>,
-    h: HeaderMap,
-) -> Result<Json<Value>> {
-    let a = auth::auth(&app, &h, Some(&p), Some(Permission::Webhooks)).await?;
+/// `GET /v1/webhooks`: subscriptions, never their secrets.
+pub async fn list(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
+    let a = auth::auth(&app, &h, Some(Permission::Webhooks)).await?;
     let rows = sqlx::query("SELECT id,url,events_json,created_at FROM webhooks WHERE project_id=?")
         .bind(a.project_id)
         .fetch_all(&app.db)
         .await?;
-    let webhooks = rows
+    let items = rows
         .iter()
         .map(|r| {
             let events: Vec<String> = serde_json::from_str(r.get("events_json"))?;
             validate(&events).map_err(|_| Error::corrupt())?;
-            Ok(json!({
-                "id": r.get::<String,_>("id"), "url": r.get::<String,_>("url"),
-                "events": events,
-                "created_at": rfc(r.get("created_at"))
-            }))
+            Ok(Webhook {
+                id: r.get("id"),
+                url: r.get("url"),
+                events,
+                created_at: rfc(r.get("created_at")),
+            })
         })
-        .collect::<Result<Vec<Value>>>()?;
-    Ok(Json(json!({"webhooks":webhooks})))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Json(json!({"items":items})))
 }
-/// `DELETE /v1/projects/{project}/webhooks/{id}`: removes a subscription and its queued deliveries.
+/// `DELETE /v1/webhooks/{id}`: removes a subscription and its queued deliveries.
 pub async fn delete(
     State(app): State<App>,
-    Path((p, id)): Path<(String, String)>,
+    Path(id): Path<String>,
     h: HeaderMap,
 ) -> Result<StatusCode> {
-    let a = auth::auth(&app, &h, Some(&p), Some(Permission::Webhooks)).await?;
+    let a = auth::auth(&app, &h, Some(Permission::Webhooks)).await?;
     let n = sqlx::query("DELETE FROM webhooks WHERE id=? AND project_id=?")
         .bind(id)
         .bind(a.project_id)

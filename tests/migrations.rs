@@ -15,11 +15,11 @@ async fn the_schema_enforces_its_constraints() {
     let db = common::pool(None).await;
     for q in [
         "INSERT INTO chain_state(id,chain) VALUES(1,'c')",
-        "INSERT INTO projects(id,public_id,project,recovery_public_key,mode,created_at)
+        "INSERT INTO projects(id,public_id,name,recovery_public_key,address_source,created_at)
          VALUES(1,'prj_1','p',zeroblob(32),'bip32',0)",
         "INSERT INTO addresses(id,project_id,address_index,reference,watch_until)
          VALUES(1,1,0,'r',0)",
-        "INSERT INTO create2_terms VALUES(1,1,0,zeroblob(20),zeroblob(32),zeroblob(20),NULL,0)",
+        "INSERT INTO create2_terms VALUES(1,1,0,zeroblob(20),zeroblob(32),NULL,0)",
         "INSERT INTO access(id,project_id,secret_hash,name,permissions_json,created_at)
          VALUES('acc_1',1,zeroblob(32),'n','[]',0)",
         "INSERT INTO transfers VALUES('tr_1',1,1,1,'a','0xa','0xfrom','0xt',0,'1','confirmed',1,'0xb',0,NULL)",
@@ -41,9 +41,9 @@ async fn the_schema_enforces_its_constraints() {
         // Foreign keys and checks.
         "INSERT INTO transfer_events VALUES('evt_4','tr_none','seen','{}',0)",
         "INSERT INTO transfer_events VALUES('evt_4','tr_1','other','{}',0)",
-        "INSERT INTO projects(public_id,project,recovery_public_key,mode,created_at)
+        "INSERT INTO projects(public_id,name,recovery_public_key,address_source,created_at)
          VALUES('prj_2','q',zeroblob(31),'bip32',0)",
-        "INSERT INTO projects(public_id,project,recovery_public_key,mode,created_at)
+        "INSERT INTO projects(public_id,name,recovery_public_key,address_source,created_at)
          VALUES('prj_2','q',randomblob(32),'xpub',0)",
         // One record per reference; a permanent record has no watch time and vice versa.
         "INSERT INTO addresses(project_id,address_index,reference,watch_until) VALUES(1,1,'r',0)",
@@ -51,15 +51,15 @@ async fn the_schema_enforces_its_constraints() {
          VALUES(1,1,'s',2,0)",
         "INSERT INTO addresses(project_id,address_index,reference) VALUES(1,1,'s')",
         // A fee has a recipient, and is at most 500 basis points.
-        "INSERT INTO create2_terms VALUES(1,1,1,zeroblob(20),zeroblob(32),zeroblob(20),NULL,1)",
+        "INSERT INTO create2_terms VALUES(1,1,1,zeroblob(20),zeroblob(32),NULL,1)",
         "INSERT INTO create2_terms
-         VALUES(1,1,1,zeroblob(20),zeroblob(32),zeroblob(20),zeroblob(20),501)",
+         VALUES(1,1,1,zeroblob(20),zeroblob(32),zeroblob(20),501)",
         // Terms, records and credentials never change.
         "UPDATE create2_terms SET fee_bps=0",
         "DELETE FROM create2_terms",
         "UPDATE addresses SET address_index=5",
         "UPDATE addresses SET reference='other'",
-        "UPDATE projects SET mode='create2'",
+        "UPDATE projects SET address_source='create2'",
         "UPDATE access SET permissions_json='[\"access\"]'",
         // An orphaned transfer says since when.
         "UPDATE transfers SET state='orphaned'",
