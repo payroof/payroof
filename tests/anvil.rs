@@ -353,7 +353,7 @@ async fn create2_on_anvil() {
     let (status, feed) = get(&app, FEED, key).await;
     assert_eq!(status, StatusCode::OK, "{feed}");
     assert_eq!(feed["items"], json!([{"chain":CHAIN,"index":index}]));
-    let cursor = text(&feed["next"]);
+    let cursor = text(&feed["next_cursor"]);
 
     // The native sweep deploys the deposit. The token sweep uses the same contract.
     for (asset, amount) in [(ZERO_ADDRESS, native_amount), (token, token_amount)] {
