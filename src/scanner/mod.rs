@@ -1,6 +1,8 @@
-//! Canonical block observation, fetched in concurrent windows and applied in order. Native transfers are top-level EVM
-//! transactions; value moved by internal calls is not observed.
+//! Canonical block observation, fetched in concurrent windows and applied in order. Only incoming
+//! transfers are read. Native transfers are top-level EVM transactions; value moved by internal
+//! calls is not observed.
 //!
+//! * [`start`] prepares a chain: start height, deposit factory, backfill.
 //! * [`window`] runs one step: fetch, chain by `parentHash`, extract payments.
 //! * [`commit`] records a window atomically and confirms transfers that are deep enough.
 //! * [`rewind`] undoes unconfirmed transfers when the chain reorganises.
@@ -8,10 +10,10 @@
 mod commit;
 mod events;
 mod fetch;
-mod holdings;
 mod parse;
 mod rewind;
 pub mod rpc;
+mod start;
 mod state;
 mod window;
 
@@ -19,8 +21,10 @@ use crate::{App, config::Chain};
 use parse::height;
 use rpc::Rpc;
 use serde_json::json;
-use std::time::Duration;
+use sqlx::Row;
+use std::{collections::BTreeSet, time::Duration};
 
+pub use start::start;
 pub use state::ScanState;
 
 /// Most blocks one scan step observes before yielding to the poll loop.
@@ -28,12 +32,42 @@ pub const MAX_BLOCKS_PER_STEP: usize = 100;
 /// A head this many blocks below the highest one seen comes from a lagging node (a real
 /// reorg is far shallower) and is not used.
 const HEAD_REGRESSION_TOLERANCE: i64 = 32;
-/// Block hashes kept per chain behind the checkpoint. A rewind steps back one stored block at a
-/// time and no other code reads them, so older ones are deleted. Never fewer than a chain's
-/// confirmations, so every reorg that can touch an unconfirmed transfer is still rewound.
+/// Block hashes kept per chain behind the checkpoint, never fewer than the chain's
+/// confirmations. A rewind cannot pass the oldest, so a transfer row below it is out of reach of
+/// every reorg.
 pub const KEPT_BLOCKS: i64 = 1024;
 /// Most old block hashes one commit deletes, so a large backlog drains in short transactions.
 pub const PRUNE_BATCH: i64 = 5_000;
+pub const PRUNE_BLOCKS: &str = "DELETE FROM chain_blocks WHERE chain_id=?1 AND height IN
+     (SELECT height FROM chain_blocks WHERE chain_id=?1 AND height<?2 ORDER BY height LIMIT ?3)";
+/// Which of a window's recipients are watched: one lookup however many there are.
+pub const WATCHED: &str =
+    "SELECT address FROM watched WHERE address IN (SELECT unhex(value) FROM json_each(?))";
+
+pub(crate) fn kept_blocks(chain: &Chain) -> i64 {
+    KEPT_BLOCKS.max(i64::from(chain.confirmations))
+}
+
+/// The subset of `0x` addresses that is watched.
+pub async fn watched(
+    db: &sqlx::SqlitePool,
+    addresses: &[&str],
+) -> anyhow::Result<BTreeSet<String>> {
+    let digits: BTreeSet<&str> = addresses
+        .iter()
+        .filter_map(|a| a.strip_prefix("0x"))
+        .collect();
+    if digits.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    Ok(sqlx::query(WATCHED)
+        .bind(serde_json::to_string(&digits)?)
+        .fetch_all(db)
+        .await?
+        .iter()
+        .map(|row| crate::crypto::hex::encode(row.get("address")))
+        .collect())
+}
 /// While the head is unchanged, the last scanned block is re-verified at this interval.
 const IDLE_RECHECK: Duration = Duration::from_secs(30);
 
@@ -52,30 +86,6 @@ pub(crate) enum Block {
 /// The chain's current block height, from the endpoint recorded in `pin` when usable.
 async fn head(rpc: &Rpc, pin: &mut Option<usize>) -> anyhow::Result<i64> {
     height(&rpc.call(pin, "eth_blockNumber", json!([])).await?)
-}
-/// Records where scanning starts, on a chain's first run only: the configured
-/// `start_height`, or the chain's current head when none is configured.
-pub async fn init(app: &App, chain: &Chain, rpc: &Rpc) -> anyhow::Result<()> {
-    let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chain_state WHERE chain=?)")
-        .bind(&chain.id)
-        .fetch_one(&app.db)
-        .await?;
-    if known {
-        return Ok(());
-    }
-    let start = match chain.start_height {
-        Some(height) => i64::try_from(height)?,
-        None => head(rpc, &mut None).await?,
-    };
-    sqlx::query(
-        "INSERT INTO chain_state(chain,next_height,holdings_height) VALUES(?1,?2,?2-1)
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(&chain.id)
-    .bind(start)
-    .execute(&app.db)
-    .await?;
-    Ok(())
 }
 /// The current head, or `None` when the answering node lags far behind what was seen
 /// (treated as "no new block"; the node is cooled down so another one is asked next).
@@ -125,11 +135,12 @@ pub async fn scan(
             .is_some_and(|checked| checked.elapsed() < IDLE_RECHECK);
     state.last_head = Some(head);
     if unchanged {
-        let next: i64 = sqlx::query_scalar("SELECT next_height FROM chain_state WHERE chain=?")
-            .bind(&chain.id)
-            .fetch_one(&app.db)
-            .await?;
-        if next > head {
+        let next: Option<i64> =
+            sqlx::query_scalar("SELECT next_height FROM chain_state WHERE chain=?")
+                .bind(&chain.id)
+                .fetch_one(&app.db)
+                .await?;
+        if next.is_some_and(|next| next > head) {
             return Ok(Outcome { behind: false });
         }
     }

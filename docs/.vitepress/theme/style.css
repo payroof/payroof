@@ -1,0 +1,121 @@
+/* Shared by the docs of every Payroof project; the colours are in accent.css. */
+
+/* Reading */
+.vp-doc h1 { letter-spacing: -0.025em; }
+.vp-doc h2 { letter-spacing: -0.015em; }
+.vp-doc h2, .vp-doc h3 { text-wrap: balance; }
+.vp-doc p, .vp-doc li { text-wrap: pretty; }
+.vp-doc table { display: table; width: 100%; font-size: 14px; }
+.vp-doc th { text-align: left; white-space: nowrap; }
+.vp-doc td { vertical-align: top; }
+.vp-doc tr:nth-child(2n) { background: transparent; }
+.vp-doc td code { overflow-wrap: anywhere; }
+.vp-doc td:first-child code { white-space: nowrap; }
+@media (max-width: 767px) {
+  .vp-doc table { display: block; overflow-x: auto; }
+  .vp-doc td:first-child code { white-space: normal; }
+}
+
+.method {
+  display: inline-block;
+  min-width: 58px;
+  padding: 1px 7px;
+  border-radius: 5px;
+  font: 600 11px/18px var(--vp-font-family-mono);
+  text-align: center;
+  color: var(--m);
+  background: color-mix(in srgb, var(--m) 13%, transparent);
+}
+.method.get { --m: #0b7a70; }
+.method.post { --m: #6d4bd8; }
+.method:is(.put, .patch) { --m: #9a6200; }
+.method.delete { --m: #c22b4b; }
+.dark .method.get { --m: #5eead4; }
+.dark .method.post { --m: #b9a3fb; }
+.dark .method:is(.put, .patch) { --m: #fbbf24; }
+.dark .method.delete { --m: #fb8a9d; }
+
+/* Home pages */
+.home {
+  max-width: 1152px;
+  margin: 0 auto;
+  padding: 56px 24px 88px;
+}
+.home-hero { max-width: 760px; }
+.home-hero h1 {
+  font-size: clamp(36px, 6vw, 60px);
+  font-weight: 700;
+  line-height: 1.06;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+.home-hero p {
+  max-width: 60ch;
+  margin-top: 20px;
+  font-size: 18px;
+  line-height: 1.6;
+  color: var(--vp-c-text-2);
+  text-wrap: pretty;
+}
+.home-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
+.home-button {
+  padding: 0 20px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 10px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 42px;
+  color: var(--vp-c-text-1);
+  transition: border-color 0.15s, background-color 0.15s;
+}
+.home-button:hover { border-color: var(--vp-c-brand-1); }
+.home-button.primary {
+  border-color: transparent;
+  color: var(--vp-button-brand-text);
+  background: var(--vp-c-brand-3);
+}
+.home-button.primary:hover { background: var(--home-button-hover, var(--vp-c-brand-2)); }
+.home :is(a, button, input, [tabindex]):focus-visible {
+  outline: 2px solid var(--vp-c-brand-1);
+  outline-offset: 2px;
+}
+
+.home-demo { margin-top: 56px; }
+.home-demo > h2, .home-paths > h2 {
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+.home-demo > h2 + p { margin: 6px 0 20px; max-width: 65ch; color: var(--vp-c-text-2); }
+.home-panel {
+  overflow: hidden;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 14px;
+  background: var(--vp-c-bg-soft);
+}
+
+.home-paths { margin-top: 64px; }
+.home-paths ul { margin-top: 12px; border-top: 1px solid var(--vp-c-divider); }
+.home-paths a {
+  display: grid;
+  grid-template-columns: minmax(200px, 1fr) 2fr auto;
+  gap: 4px 24px;
+  align-items: baseline;
+  padding: 16px 4px;
+  border-bottom: 1px solid var(--vp-c-divider);
+  transition: color 0.15s;
+}
+.home-paths a::after { content: '→'; color: var(--vp-c-text-3); transition: transform 0.15s; }
+.home-paths a:hover { color: var(--vp-c-brand-1); }
+.home-paths a:hover::after { color: inherit; transform: translateX(4px); }
+.home-paths strong { font-weight: 600; }
+.home-paths span { color: var(--vp-c-text-2); }
+@media (max-width: 639px) {
+  .home { padding-top: 36px; }
+  .home-demo { margin-top: 44px; }
+  .home-paths a { grid-template-columns: 1fr auto; }
+  .home-paths a span { grid-row: 2; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home *, .home *::after { transition: none !important; animation: none !important; }
+}

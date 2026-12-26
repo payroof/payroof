@@ -1,0 +1,180 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" role="img" aria-labelledby="t d">
+  <title id="t">Ask an AI agent to accept payments with Payroof</title>
+  <desc id="d">An AI agent is asked to accept crypto payments on a website. It reads the Payroof guide, asks for access, gets an address for each order and listens for the webhook. The same two calls then take payments in a store, a marketplace, an exchange and a game.</desc>
+  <style>
+    text { font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #edf5f4; }
+    .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+    .soft { fill: #93a9a7; }
+    .teal { fill: #5eead4; }
+    .ink { fill: #04201d; }
+    /* Without motion: the agent is done and the store is paid. */
+    .scene, .before { opacity: 0; }
+    .first { opacity: 1; }
+    .lamp { fill: #5eead4; }
+    @media (prefers-reduced-motion: no-preference) {
+      .ask, .step, .tick, .done, .before, .scene, .press, .paid, .lamp { animation-duration: 24s; animation-iteration-count: infinite; animation-fill-mode: backwards; }
+      .ask { animation-name: ask; }
+      .tick { transform-box: fill-box; transform-origin: center; }
+      .done { animation-name: done; }
+      .before { animation-name: before; }
+      .scene { animation-name: scene; }
+      .press { animation-name: press; transform-box: fill-box; transform-origin: center; }
+      .lamp { animation-name: lamp; }
+      .paid { animation-name: paid; transform-box: fill-box; transform-origin: left center; }
+      @keyframes ask { 0%, 1.25% { opacity: 0; transform: translateY(8px); } 3.333%, 98.333% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+      @keyframes step0 { 0%, 6.667% { opacity: 0; transform: translateX(-8px); } 8.125%, 98.333% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+      @keyframes tick0 { 0%, 10.208% { transform: scale(0); } 11.25%, 100% { transform: none; } }
+      @keyframes step1 { 0%, 12.292% { opacity: 0; transform: translateX(-8px); } 13.75%, 98.333% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+      @keyframes tick1 { 0%, 15.833% { transform: scale(0); } 16.875%, 100% { transform: none; } }
+      @keyframes step2 { 0%, 17.917% { opacity: 0; transform: translateX(-8px); } 19.375%, 98.333% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+      @keyframes tick2 { 0%, 21.458% { transform: scale(0); } 22.5%, 100% { transform: none; } }
+      @keyframes step3 { 0%, 23.542% { opacity: 0; transform: translateX(-8px); } 25%, 98.333% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+      @keyframes tick3 { 0%, 27.083% { transform: scale(0); } 28.125%, 100% { transform: none; } }
+      @keyframes done { 0%, 29.583% { opacity: 0; transform: translateY(8px); } 31.25%, 98.333% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+      @keyframes before { 0% { opacity: 0; } 1.667%, 31.667% { opacity: 1; } 33.333%, 100% { opacity: 0; } }
+      @keyframes scene { 0% { opacity: 0; } 1.25%, 15.625% { opacity: 1; } 16.667%, 100% { opacity: 0; } }
+      @keyframes press { 0%, 3.542% { transform: none; } 4.167% { transform: scale(0.95); } 4.792%, 100% { transform: none; } }
+      @keyframes lamp { 0%, 5% { fill: #22363a; } 5.625%, 100% { fill: #5eead4; } }
+      @keyframes paid { 0%, 9.792% { opacity: 0; transform: scale(0.9); } 10.833%, 100% { opacity: 1; transform: none; } }
+      .step.s0 { animation-name: step0; } .tick.s0 { animation-name: tick0; } .v0, .v0 * { animation-delay: 8s; }
+      .step.s1 { animation-name: step1; } .tick.s1 { animation-name: tick1; } .v1, .v1 * { animation-delay: 12s; }
+      .step.s2 { animation-name: step2; } .tick.s2 { animation-name: tick2; } .v2, .v2 * { animation-delay: 16s; }
+      .step.s3 { animation-name: step3; } .tick.s3 { animation-name: tick3; } .v3, .v3 * { animation-delay: 20s; }
+      .v0 .l0 { animation-delay: 8.00s; } .v0 .l1 { animation-delay: 8.17s; } .v0 .l2 { animation-delay: 8.34s; } .v0 .l3 { animation-delay: 8.51s; } .v0 .l4 { animation-delay: 8.68s; } .v0 .l5 { animation-delay: 8.85s; } .v1 .l0 { animation-delay: 12.00s; } .v1 .l1 { animation-delay: 12.17s; } .v1 .l2 { animation-delay: 12.34s; } .v1 .l3 { animation-delay: 12.51s; } .v1 .l4 { animation-delay: 12.68s; } .v1 .l5 { animation-delay: 12.85s; } .v2 .l0 { animation-delay: 16.00s; } .v2 .l1 { animation-delay: 16.17s; } .v2 .l2 { animation-delay: 16.34s; } .v2 .l3 { animation-delay: 16.51s; } .v2 .l4 { animation-delay: 16.68s; } .v2 .l5 { animation-delay: 16.85s; } .v3 .l0 { animation-delay: 20.00s; } .v3 .l1 { animation-delay: 20.17s; } .v3 .l2 { animation-delay: 20.34s; } .v3 .l3 { animation-delay: 20.51s; } .v3 .l4 { animation-delay: 20.68s; } .v3 .l5 { animation-delay: 20.85s; }
+    }
+  </style>
+
+  <rect width="960" height="520" rx="20" fill="#0a1012"/>
+  <text x="40" y="58" font-size="28" font-weight="700" letter-spacing="-0.6">Ask your agent. Get paid.</text>
+  <text x="40" y="86" font-size="16" class="soft">The same two calls work for a store, a marketplace, an exchange or a game.</text>
+
+  <!-- The agent -->
+  <rect x="40" y="116" width="400" height="364" rx="16" fill="#111a1c"/>
+  <g class="ask">
+    <rect x="112" y="136" width="308" height="44" rx="14" fill="#22363a"/>
+    <text x="130" y="163" font-size="16">Accept crypto payments on my site.</text>
+  </g>
+  <g class="step s0">
+    <circle cx="72" cy="214" r="11" fill="none" stroke="#2b3d40" stroke-width="2"/>
+    <g class="tick s0"><circle cx="72" cy="214" r="12" fill="#5eead4"/><path d="m67 214 4 4 7-8" fill="none" stroke="#04201d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+    <text x="98" y="212" font-size="16" font-weight="600">Reads the guide</text>
+    <text x="98" y="232" font-size="13.5" class="soft mono">payroof.top/llms.txt</text>
+  </g>
+  <g class="step s1">
+    <circle cx="72" cy="266" r="11" fill="none" stroke="#2b3d40" stroke-width="2"/>
+    <g class="tick s1"><circle cx="72" cy="266" r="12" fill="#5eead4"/><path d="m67 266 4 4 7-8" fill="none" stroke="#04201d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+    <text x="98" y="264" font-size="16" font-weight="600">Asks for access</text>
+    <text x="98" y="284" font-size="13.5" class="soft">You approve it in the Wallet</text>
+  </g>
+  <g class="step s2">
+    <circle cx="72" cy="318" r="11" fill="none" stroke="#2b3d40" stroke-width="2"/>
+    <g class="tick s2"><circle cx="72" cy="318" r="12" fill="#5eead4"/><path d="m67 318 4 4 7-8" fill="none" stroke="#04201d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+    <text x="98" y="316" font-size="16" font-weight="600">Gets an address per order</text>
+    <text x="98" y="336" font-size="13.5" class="soft mono">PUT /references/ORDER-42</text>
+  </g>
+  <g class="step s3">
+    <circle cx="72" cy="370" r="11" fill="none" stroke="#2b3d40" stroke-width="2"/>
+    <g class="tick s3"><circle cx="72" cy="370" r="12" fill="#5eead4"/><path d="m67 370 4 4 7-8" fill="none" stroke="#04201d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+    <text x="98" y="368" font-size="16" font-weight="600">Listens for payments</text>
+    <text x="98" y="388" font-size="13.5" class="soft mono">webhook: confirmed</text>
+  </g>
+  <g class="done">
+    <rect x="60" y="422" width="286" height="40" rx="14" fill="#5eead4"/>
+    <text x="78" y="447" font-size="16" font-weight="600" class="ink">Done. Your site takes payments.</text>
+  </g>
+
+  <!-- The site -->
+  <rect x="464" y="116" width="456" height="308" rx="16" fill="#111a1c"/>
+  <path d="M464 156h456" stroke="#22363a"/>
+  <g fill="#2b3d40"><circle cx="486" cy="136" r="5"/><circle cx="502" cy="136" r="5"/><circle cx="518" cy="136" r="5"/></g>
+  <g class="before">
+    <text x="692" y="141" font-size="13.5" text-anchor="middle" class="soft mono">your-site.example</text>
+    <rect x="488" y="180" width="144" height="144" rx="14" fill="#182427"/>
+    <rect x="656" y="184" width="180" height="18" rx="6" fill="#22363a"/>
+    <rect x="656" y="214" width="120" height="12" rx="6" fill="#182427"/>
+    <rect x="656" y="262" width="240" height="46" rx="12" fill="none" stroke="#3a5054" stroke-width="1.5" stroke-dasharray="6 6"/>
+    <text x="776" y="290" font-size="15" text-anchor="middle" class="soft">No way to pay yet</text>
+  </g>
+  <g class="scene v0 first">
+    <text x="692" y="141" font-size="13.5" text-anchor="middle" class="soft mono">shop.example</text>
+    <rect x="488" y="180" width="144" height="144" rx="14" fill="#182427"/>
+    <g transform="translate(488 174)"><path d="M22 84c16 4 30-6 38-24l20 4c4 16 16 22 34 24 8 1 12 6 12 14v6H18V96c0-6 1-10 4-12z" fill="#5eead4"/><path d="M18 108h108v8H18z" fill="#e8f3f1"/><path d="m66 72 14 5M62 80l14 5" stroke="#0a1012" stroke-width="3" stroke-linecap="round"/></g>
+    <text x="656" y="202" font-size="21" font-weight="650">Trail sneakers</text>
+    <text x="656" y="226" font-size="15" class="soft">Size 42, one pair</text>
+    <g class="press">
+      <rect x="656" y="262" width="240" height="46" rx="12" fill="#5eead4"/>
+      <text x="776" y="291" font-size="17" font-weight="650" text-anchor="middle" class="ink">Pay 90 USDC</text>
+    </g>
+    <text x="488" y="358" font-size="14" class="mono soft">ORDER-42</text>
+    <g><circle class="lamp l0" cx="495" cy="388" r="7"/><circle class="lamp l1" cx="517" cy="388" r="7"/><circle class="lamp l2" cx="539" cy="388" r="7"/><circle class="lamp l3" cx="561" cy="388" r="7"/><circle class="lamp l4" cx="583" cy="388" r="7"/><circle class="lamp l5" cx="605" cy="388" r="7"/></g>
+    <g class="paid">
+      <text x="656" y="362" font-size="17" font-weight="650" class="teal">Paid and confirmed</text>
+      <text x="656" y="388" font-size="15" class="soft">Order goes out</text>
+    </g>
+  </g>
+  <g class="scene v1">
+    <text x="692" y="141" font-size="13.5" text-anchor="middle" class="soft mono">market.example</text>
+    <rect x="488" y="180" width="144" height="144" rx="14" fill="#182427"/>
+    <g transform="translate(488 174)"><path d="M18 52h28l8-12h36l8 12h28v66H18z" fill="#fbbf24"/><circle cx="72" cy="84" r="24" fill="#0a1012"/><circle cx="72" cy="84" r="14" fill="#7cc4ff"/><rect x="104" y="60" width="14" height="8" rx="2" fill="#0a1012"/></g>
+    <text x="656" y="202" font-size="21" font-weight="650">Vintage camera</text>
+    <text x="656" y="226" font-size="15" class="soft">Sold by Nora</text>
+    <g class="press">
+      <rect x="656" y="262" width="240" height="46" rx="12" fill="#5eead4"/>
+      <text x="776" y="291" font-size="17" font-weight="650" text-anchor="middle" class="ink">Pay 240 USDC</text>
+    </g>
+    <text x="488" y="358" font-size="14" class="mono soft">SALE-1180</text>
+    <g><circle class="lamp l0" cx="495" cy="388" r="7"/><circle class="lamp l1" cx="517" cy="388" r="7"/><circle class="lamp l2" cx="539" cy="388" r="7"/><circle class="lamp l3" cx="561" cy="388" r="7"/><circle class="lamp l4" cx="583" cy="388" r="7"/><circle class="lamp l5" cx="605" cy="388" r="7"/></g>
+    <g class="paid">
+      <text x="656" y="362" font-size="17" font-weight="650" class="teal">Paid and confirmed</text>
+      <text x="656" y="388" font-size="15" class="soft">Seller is told</text>
+    </g>
+  </g>
+  <g class="scene v2">
+    <text x="692" y="141" font-size="13.5" text-anchor="middle" class="soft mono">exchange.example</text>
+    <rect x="488" y="180" width="144" height="144" rx="14" fill="#182427"/>
+    <g transform="translate(488 174)"><path d="M24 34v84h100" stroke="#93a9a7" stroke-width="3" fill="none" stroke-linecap="round"/><path d="M44 74v28M66 60v34M88 66v24M110 38v36" stroke="#93a9a7" stroke-width="2"/><rect x="38" y="82" width="12" height="16" rx="2" fill="#fb7185"/><rect x="60" y="66" width="12" height="22" rx="2" fill="#5eead4"/><rect x="82" y="70" width="12" height="14" rx="2" fill="#fb7185"/><rect x="104" y="44" width="12" height="24" rx="2" fill="#5eead4"/></g>
+    <text x="656" y="202" font-size="21" font-weight="650">Deposit</text>
+    <text x="656" y="226" font-size="15" class="soft">Account 7731</text>
+    <g class="press">
+      <rect x="656" y="262" width="240" height="46" rx="12" fill="#5eead4"/>
+      <text x="776" y="291" font-size="17" font-weight="650" text-anchor="middle" class="ink">Pay 500 USDC</text>
+    </g>
+    <text x="488" y="358" font-size="14" class="mono soft">ACCOUNT-7731</text>
+    <g><circle class="lamp l0" cx="495" cy="388" r="7"/><circle class="lamp l1" cx="517" cy="388" r="7"/><circle class="lamp l2" cx="539" cy="388" r="7"/><circle class="lamp l3" cx="561" cy="388" r="7"/><circle class="lamp l4" cx="583" cy="388" r="7"/><circle class="lamp l5" cx="605" cy="388" r="7"/></g>
+    <g class="paid">
+      <text x="656" y="362" font-size="17" font-weight="650" class="teal">Paid and confirmed</text>
+      <text x="656" y="388" font-size="15" class="soft">Balance goes up</text>
+    </g>
+  </g>
+  <g class="scene v3">
+    <text x="692" y="141" font-size="13.5" text-anchor="middle" class="soft mono">game.example</text>
+    <rect x="488" y="180" width="144" height="144" rx="14" fill="#182427"/>
+    <g transform="translate(488 174)"><path d="M46 40h52l24 28-50 54-50-54z" fill="#a78bfa"/><path d="M22 68h100L72 122z" fill="#8b6cf0"/><path d="m46 40 26 28 26-28M50 68l22 54 22-54" stroke="#ede9fe" stroke-width="2.5" fill="none" stroke-linejoin="round"/></g>
+    <text x="656" y="202" font-size="21" font-weight="650">500 gems</text>
+    <text x="656" y="226" font-size="15" class="soft">For player Kai</text>
+    <g class="press">
+      <rect x="656" y="262" width="240" height="46" rx="12" fill="#5eead4"/>
+      <text x="776" y="291" font-size="17" font-weight="650" text-anchor="middle" class="ink">Pay 5 USDC</text>
+    </g>
+    <text x="488" y="358" font-size="14" class="mono soft">GEMS-9003</text>
+    <g><circle class="lamp l0" cx="495" cy="388" r="7"/><circle class="lamp l1" cx="517" cy="388" r="7"/><circle class="lamp l2" cx="539" cy="388" r="7"/><circle class="lamp l3" cx="561" cy="388" r="7"/><circle class="lamp l4" cx="583" cy="388" r="7"/><circle class="lamp l5" cx="605" cy="388" r="7"/></g>
+    <g class="paid">
+      <text x="656" y="362" font-size="17" font-weight="650" class="teal">Paid and confirmed</text>
+      <text x="656" y="388" font-size="15" class="soft">Gems are added</text>
+    </g>
+  </g>
+
+  <!-- What is on screen -->
+  <rect x="464" y="440" width="108" height="40" rx="12" fill="#111a1c"/>
+  <text x="518" y="465" font-size="15" text-anchor="middle" class="soft">Store</text>
+  <g class="scene v0 first"><rect x="464" y="440" width="108" height="40" rx="12" fill="#5eead4"/><text x="518" y="465" font-size="15" font-weight="650" text-anchor="middle" class="ink">Store</text></g>
+  <rect x="580" y="440" width="108" height="40" rx="12" fill="#111a1c"/>
+  <text x="634" y="465" font-size="15" text-anchor="middle" class="soft">Marketplace</text>
+  <g class="scene v1"><rect x="580" y="440" width="108" height="40" rx="12" fill="#5eead4"/><text x="634" y="465" font-size="15" font-weight="650" text-anchor="middle" class="ink">Marketplace</text></g>
+  <rect x="696" y="440" width="108" height="40" rx="12" fill="#111a1c"/>
+  <text x="750" y="465" font-size="15" text-anchor="middle" class="soft">Exchange</text>
+  <g class="scene v2"><rect x="696" y="440" width="108" height="40" rx="12" fill="#5eead4"/><text x="750" y="465" font-size="15" font-weight="650" text-anchor="middle" class="ink">Exchange</text></g>
+  <rect x="812" y="440" width="108" height="40" rx="12" fill="#111a1c"/>
+  <text x="866" y="465" font-size="15" text-anchor="middle" class="soft">Game</text>
+  <g class="scene v3"><rect x="812" y="440" width="108" height="40" rx="12" fill="#5eead4"/><text x="866" y="465" font-size="15" font-weight="650" text-anchor="middle" class="ink">Game</text></g>
+</svg>

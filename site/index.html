@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Payroof: crypto payments without handing over a key</title>
+<meta name="description" content="Payroof gives every order its own payment address, watches the chain and tells your app when it is paid. It only knows public keys, so it can never spend your money.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f4f7f6" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a1012" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://payroof.top/">
+<link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link rel="alternate" type="text/plain" href="/llms.txt" title="Plain-text guide">
+<link rel="stylesheet" href="/assets/site.css">
+<script src="/assets/site.js" defer></script>
+</head>
+<body>
+<header>
+  <a href="/" aria-current="page">Payroof</a>
+  <nav aria-label="Main">
+    <a href="https://payroof.github.io/payroof/">Docs</a>
+    <a href="https://github.com/payroof/payroof">GitHub</a>
+  </nav>
+</header>
+
+<main>
+  <div class="hero">
+  <svg class="roof" viewBox="0 0 720 150" aria-hidden="true">
+    <path d="M16 138 L360 18 L704 138"/>
+    <g id="lamps"></g>
+  </svg>
+
+  <h1>Every order gets its own address.</h1>
+  <p class="lead">Payroof watches it on the chain and tells your app when it is paid. It only knows your public keys, so it can never spend your money.</p>
+
+  <form id="demo" hidden>
+    <label for="order">Order</label>
+    <input id="order" value="ORDER-42" maxlength="16" autocomplete="off" autocapitalize="characters" spellcheck="false">
+    <output id="address" for="order" aria-label="Example address"></output>
+    <button id="pay" type="submit">Pay it</button>
+    <p id="status" role="status"></p>
+  </form>
+
+  <nav class="ways" aria-label="Start">
+    <a href="https://payroof.github.io/payroof/getting-started">Take a payment</a>
+    <a href="https://payroof.github.io/wallet/">Get the Wallet</a>
+    <a href="https://stor.top">Open a store</a>
+    <a href="https://payroof.github.io/payroof/operations">Run a server</a>
+  </nav>
+  </div>
+
+  <section class="agent" aria-labelledby="agent-title">
+    <h2 id="agent-title">Or let your agent do it.</h2>
+    <p>Paste this into your coding agent. You approve its access in the Wallet.</p>
+    <div class="prompt">
+      <pre id="prompt" tabindex="0">Read https://payroof.top/llms.txt and add crypto payments to this project with Payroof.
+- Pair with the permissions &quot;references&quot; and &quot;webhooks&quot; only, and ask me to approve the link in Payroof Wallet. Keep the token and the webhook secret on the server.
+- Create one reference for each order and show the buyer the address of the chain they pay on.
+- Verify the signature of every webhook, ignore repeats, and deliver only on &quot;confirmed&quot;.</pre>
+      <button id="copy" type="button" hidden>Copy</button>
+    </div>
+    <img src="/assets/accept-payments.svg" width="960" height="520" loading="lazy" alt="An AI agent is asked to accept crypto payments. It reads the guide, asks for access, gets an address per order and listens for the webhook. The same two calls then take payments in a store, a marketplace, an exchange and a game.">
+  </section>
+</main>
+
+<footer>
+  <span>Ethereum, Base, Polygon, Arbitrum One, BNB Smart Chain</span>
+  <span>API: <code>api.payroof.top</code></span>
+  <a href="/llms.txt">Plain-text guide</a>
+</footer>
+</body>
+</html>

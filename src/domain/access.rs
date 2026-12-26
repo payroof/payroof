@@ -5,17 +5,15 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum Permission {
     References,
-    Paths,
+    Addresses,
     Webhooks,
     Access,
-    Holdings,
 }
-pub const ALL: [Permission; 5] = [
+pub const ALL: [Permission; 4] = [
     Permission::References,
-    Permission::Paths,
+    Permission::Addresses,
     Permission::Webhooks,
     Permission::Access,
-    Permission::Holdings,
 ];
 /// A permission set must be non-empty and free of duplicates.
 pub fn validate(p: &[Permission]) -> anyhow::Result<()> {

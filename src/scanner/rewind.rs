@@ -1,63 +1,62 @@
 //! Reorg handling: orphan unconfirmed transfers and step the checkpoint back.
 use super::events;
-use crate::{App, config::Chain};
+use crate::{App, config::Chain, time::now};
 
 /// Reverts to the block before the last scanned one when that block is no longer canonical.
-/// Fails closed when a confirmed transfer would be affected.
-pub(super) async fn rewind(app: &App, chain: &Chain, next: i64) -> anyhow::Result<()> {
+/// Fails closed when a confirmed transfer would be affected, or no older block hash is kept.
+pub(super) async fn rewind(
+    app: &App,
+    chain: &Chain,
+    chain_id: i64,
+    next: i64,
+) -> anyhow::Result<()> {
+    let height = next - 1;
+    let mut tx = crate::db::write(&app.db).await?;
+    let anchored: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chain_state WHERE id=?1 AND start_height>=?2)
+             OR EXISTS(SELECT 1 FROM chain_blocks WHERE chain_id=?1 AND height=?2-1)",
+    )
+    .bind(chain_id)
+    .bind(height)
+    .fetch_one(&mut *tx)
+    .await?;
+    anyhow::ensure!(
+        anchored,
+        "chain {}: reorg reaches past the oldest kept block; operator review required",
+        chain.id
+    );
     let confirmed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM transfers
-         WHERE chain=? AND block_height>=? AND state='confirmed')",
+         WHERE chain_id=? AND state='confirmed' AND block_height>=?)",
     )
-    .bind(&chain.id)
-    .bind(next - 1)
-    .fetch_one(&app.db)
+    .bind(chain_id)
+    .bind(height)
+    .fetch_one(&mut *tx)
     .await?;
     anyhow::ensure!(
         !confirmed,
         "reorg crosses confirmed transfer; operator review required"
     );
-    // Movements applied to the holdings are as final as confirmed transfers.
-    let applied: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM movements m
-         WHERE m.chain=?1 AND m.block_height>=?2
-           AND m.block_height<=(SELECT holdings_height FROM chain_state WHERE chain=?1))",
-    )
-    .bind(&chain.id)
-    .bind(next - 1)
-    .fetch_one(&app.db)
-    .await?;
-    anyhow::ensure!(
-        !applied,
-        "reorg crosses applied holdings movement; operator review required"
-    );
-    let mut tx = crate::db::write(&app.db).await?;
     let orphaned: Vec<String> = sqlx::query_scalar(
-        "UPDATE transfers SET state='orphaned' WHERE chain=? AND block_height>=? AND state='seen'
-         RETURNING id",
+        "UPDATE transfers SET state='orphaned',orphaned_at=?
+         WHERE chain_id=? AND state='seen' AND block_height>=? RETURNING id",
     )
-    .bind(&chain.id)
-    .bind(next - 1)
+    .bind(now())
+    .bind(chain_id)
+    .bind(height)
     .fetch_all(&mut *tx)
     .await?;
     for transfer in &orphaned {
         events::record(&mut tx, transfer, "orphaned").await?;
     }
-    sqlx::query("DELETE FROM chain_blocks WHERE chain=? AND height>=?")
-        .bind(&chain.id)
-        .bind(next - 1)
+    sqlx::query("DELETE FROM chain_blocks WHERE chain_id=? AND height>=?")
+        .bind(chain_id)
+        .bind(height)
         .execute(&mut *tx)
         .await?;
-    // Nothing at or above the rewound height was applied, so unapplied movements are dropped
-    // (the new chain's are recorded as it is scanned) and the applied height stays below it.
-    sqlx::query("DELETE FROM movements WHERE chain=? AND block_height>=?")
-        .bind(&chain.id)
-        .bind(next - 1)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("UPDATE chain_state SET next_height=?1,holdings_height=MIN(holdings_height,?1-1) WHERE chain=?2")
-        .bind(next - 1)
-        .bind(&chain.id)
+    sqlx::query("UPDATE chain_state SET next_height=? WHERE id=?")
+        .bind(height)
+        .bind(chain_id)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;

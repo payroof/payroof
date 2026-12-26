@@ -4,16 +4,18 @@ use super::{
     Block,
     commit::{Observed, commit},
     fetch::{block_logs, concurrently, fetch_blocks, range_logs},
-    parse::{Incoming, Outgoing, height, parse_log, quantity, text},
+    parse::{Incoming, height, parse_log, quantity, text},
     rewind::rewind,
     rpc::Rpc,
     state::ScanState,
+    watched,
 };
 use crate::{App, config::Chain};
 use num_bigint::BigUint;
 use serde_json::{Value, json};
+use sqlx::Row;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     time::{Duration, Instant},
 };
 
@@ -27,12 +29,12 @@ const LIVE_MARGIN: i64 = 4;
 const MISSING_BLOCK_GRACE: Duration = Duration::from_secs(60);
 
 /// Watched assets: exactly the ones configured for this chain, nothing else.
-struct Watched {
+struct Assets {
     natives: Vec<String>,
     /// contract -> asset id
     tokens: BTreeMap<String, String>,
 }
-impl Watched {
+impl Assets {
     fn new(chain: &Chain) -> anyhow::Result<Self> {
         let mut natives = Vec::new();
         let mut tokens = BTreeMap::new();
@@ -67,16 +69,29 @@ pub(super) async fn scan_window(
     head: i64,
     max_blocks: usize,
 ) -> anyhow::Result<Block> {
-    let next: i64 = sqlx::query_scalar("SELECT next_height FROM chain_state WHERE chain=?")
+    let row = sqlx::query("SELECT id,start_height,next_height FROM chain_state WHERE chain=?")
         .bind(&chain.id)
         .fetch_one(&app.db)
         .await?;
+    let chain_id: i64 = row.get("id");
+    let (Some(start), Some(next)) = (
+        row.get::<Option<i64>, _>("start_height"),
+        row.get::<Option<i64>, _>("next_height"),
+    ) else {
+        anyhow::bail!("chain {} has no start height yet", chain.id);
+    };
     let previous: Option<String> =
-        sqlx::query_scalar("SELECT hash FROM chain_blocks WHERE chain=? AND height=?")
-            .bind(&chain.id)
+        sqlx::query_scalar("SELECT hash FROM chain_blocks WHERE chain_id=? AND height=?")
+            .bind(chain_id)
             .bind(next - 1)
             .fetch_optional(&app.db)
             .await?;
+    // Without the parent's hash a reorg would go unnoticed.
+    anyhow::ensure!(
+        previous.is_some() || next <= start,
+        "chain {}: no stored parent block; operator review required",
+        chain.id
+    );
     // The window is chained to the last committed block by `parentHash` below; that block
     // itself is re-verified against the node once per step.
     if let Some(previous) = previous.as_ref() {
@@ -95,23 +110,23 @@ pub(super) async fn scan_window(
             "RPC endpoint does not have the last scanned block yet"
         );
         if actual.is_null() || text(&actual, "hash")? != *previous {
-            rewind(app, chain, next).await?;
+            rewind(app, chain, chain_id, next).await?;
             return Ok(Block::Rewound);
         }
     }
     if next > head {
         if !state.healthy_marked {
-            sqlx::query("UPDATE chain_state SET healthy=1 WHERE chain=?")
-                .bind(&chain.id)
+            sqlx::query("UPDATE chain_state SET healthy=1 WHERE id=?")
+                .bind(chain_id)
                 .execute(&app.db)
                 .await?;
             state.healthy_marked = true;
         }
         return Ok(Block::Idle);
     }
-    let watched = Watched::new(chain)?;
+    let assets = Assets::new(chain)?;
     // Transactions are only needed to see native transfers.
-    let watches_native = !watched.natives.is_empty();
+    let watches_native = !assets.natives.is_empty();
     let count = usize::try_from(head - next + 1)
         .unwrap_or(usize::MAX)
         .min(max_blocks);
@@ -121,8 +136,8 @@ pub(super) async fn scan_window(
     // Blocks within LIVE_MARGIN of the head are asked for by hash: load-balanced nodes
     // may not index the newest logs on every backend yet.
     let range_to = last.min(head - LIVE_MARGIN);
-    let range = (!watched.tokens.is_empty() && range_to > next).then_some((next, range_to));
-    let address = watched.address_filter();
+    let range = (!assets.tokens.is_empty() && range_to > next).then_some((next, range_to));
+    let address = assets.address_filter();
     let pressure = rpc.pressure();
     let span = state.log_span();
     let (blocks, ranged) = tokio::join!(
@@ -203,7 +218,7 @@ pub(super) async fn scan_window(
     // (live blocks, unresolved or mismatching heights) asked for by block hash.
     let mut raw: BTreeMap<i64, Vec<Value>> = BTreeMap::new();
     let mut by_hash: Vec<usize> = Vec::new();
-    if !watched.tokens.is_empty() {
+    if !assets.tokens.is_empty() {
         let mut dirty = std::collections::BTreeSet::new();
         let covered = |h: i64| range.is_some_and(|(a, b)| (a..=b).contains(&h));
         if let Some(ranged) = &ranged {
@@ -248,42 +263,31 @@ pub(super) async fn scan_window(
         raw.insert(window[i].0, logs?);
     }
 
-    // Native movements: top-level transactions to a watched address (payments) and from one
-    // (spending, fee included), confirmed by receipt. Receipts are fetched only for those.
+    // Native payments: top-level transactions with value to a watched address, confirmed by
+    // receipt. Receipts are fetched only for those.
     let mut pending = Vec::new();
     if watches_native {
         let mut candidates = Vec::new();
         for (i, (_, block, ..)) in window.iter().enumerate() {
             for transaction in block["transactions"].as_array().into_iter().flatten() {
                 let value = quantity(&transaction["value"])?;
-                // Only a payment that carries value to someone is a candidate.
-                let to = if transaction["to"].is_null() || value == BigUint::default() {
-                    None
-                } else {
-                    Some(text(transaction, "to")?)
-                };
-                candidates.push((i, transaction, text(transaction, "from")?, to, value));
+                if transaction["to"].is_null() || value == BigUint::default() {
+                    continue;
+                }
+                candidates.push((i, transaction, text(transaction, "to")?, value));
             }
         }
         // One indexed lookup for the whole window instead of one per transaction.
-        let addresses: Vec<&str> = candidates
-            .iter()
-            .flat_map(|c| [Some(c.2.as_str()), c.3.as_deref()])
-            .flatten()
-            .collect();
-        let owned = owned_addresses(app, &addresses).await?;
-        for (i, transaction, from, to, value) in candidates {
-            let payment = to.filter(|to| owned.contains(to));
-            let spending = owned.contains(&from);
-            if payment.is_some() || spending {
+        let recipients: Vec<&str> = candidates.iter().map(|c| c.2.as_str()).collect();
+        let owned = watched(&app.db, &recipients).await?;
+        for (i, transaction, to, value) in candidates {
+            if owned.contains(&to) {
                 pending.push(Native {
                     block: i,
                     hash: text(transaction, "hash")?,
-                    from,
-                    payment,
-                    spending,
+                    from: text(transaction, "from")?,
+                    to,
                     value,
-                    gas_price: transaction["gasPrice"].clone(),
                 });
             }
         }
@@ -301,82 +305,51 @@ pub(super) async fn scan_window(
             .collect(),
     )
     .await;
-    let mut observed: Vec<Observed> = window
+    let mut observed = window
         .iter()
-        .map(|(height, _, hash, parent)| Observed {
-            height: *height,
-            hash: hash.clone(),
-            parent: parent.clone(),
-            incoming: Vec::new(),
-            outgoing: Vec::new(),
+        .map(|(height_, block, hash, parent)| {
+            Ok(Observed {
+                height: *height_,
+                hash: hash.clone(),
+                parent: parent.clone(),
+                time: height(&block["timestamp"])?,
+                incoming: Vec::new(),
+            })
         })
-        .collect();
+        .collect::<anyhow::Result<Vec<_>>>()?;
     for (native, receipt) in pending.into_iter().zip(receipts) {
         let receipt = receipt?;
-        if native.spending {
-            // The fee is paid whatever the outcome. Without the receipt the balance would stay
-            // too high for good, so the step is retried instead.
-            anyhow::ensure!(!receipt.is_null(), "receipt not available yet");
-        }
-        if receipt["blockHash"] != observed[native.block].hash.as_str() {
+        // A payment is never dropped because a node lags: the step is retried instead.
+        anyhow::ensure!(
+            receipt["blockHash"] == observed[native.block].hash.as_str(),
+            "receipt of the scanned block not available yet"
+        );
+        if receipt["status"] != "0x1" {
             continue;
         }
-        let succeeded = receipt["status"] == "0x1";
-        let block = &mut observed[native.block];
-        for asset in &watched.natives {
-            if let Some(to) = native.payment.as_ref().filter(|_| succeeded) {
-                block.incoming.push(Incoming {
-                    address: to.clone(),
-                    sender: native.from.clone(),
-                    asset: asset.clone(),
-                    transaction: native.hash.clone(),
-                    index: -1,
-                    amount: native.value.to_string(),
-                });
-            }
-            if native.spending {
-                let moved = if succeeded {
-                    native.value.clone()
-                } else {
-                    BigUint::default()
-                };
-                let spent = moved + fee(&receipt, &native.gas_price)?;
-                if spent != BigUint::default() {
-                    block.outgoing.push(Outgoing {
-                        address: native.from.clone(),
-                        asset: asset.clone(),
-                        transaction: native.hash.clone(),
-                        index: -1,
-                        amount: spent.to_string(),
-                    });
-                }
-            }
+        for asset in &assets.natives {
+            observed[native.block].incoming.push(Incoming {
+                address: native.to.clone(),
+                sender: native.from.clone(),
+                asset: asset.clone(),
+                transaction: native.hash.clone(),
+                index: -1,
+                amount: native.value.to_string(),
+            });
         }
     }
-    // Token transfers into and out of watched addresses; one lookup for the whole window.
+    // Token transfers into watched addresses; one lookup for the whole window.
     let mut logged = Vec::new();
     for (i, block) in observed.iter().enumerate() {
         for log in raw.get(&block.height).into_iter().flatten() {
-            if let Some(transfer) = parse_log(log, &block.hash, &watched.tokens)? {
+            if let Some(transfer) = parse_log(log, &block.hash, &assets.tokens)? {
                 logged.push((i, transfer));
             }
         }
     }
-    let addresses: Vec<&str> = logged
-        .iter()
-        .flat_map(|(_, t)| [t.address.as_str(), t.sender.as_str()])
-        .collect();
-    let owned = owned_addresses(app, &addresses).await?;
+    let recipients: Vec<&str> = logged.iter().map(|(_, t)| t.address.as_str()).collect();
+    let owned = watched(&app.db, &recipients).await?;
     for (i, transfer) in logged {
-        if owned.contains(&transfer.sender) {
-            observed[i].outgoing.push(Outgoing {
-                address: transfer.sender.clone(),
-                asset: transfer.asset.clone(),
-                transaction: transfer.transaction.clone(),
-                index: transfer.index,
-                amount: transfer.amount.clone(),
-            });
-        }
         if owned.contains(&transfer.address) {
             observed[i].incoming.push(transfer);
         }
@@ -396,7 +369,7 @@ pub(super) async fn scan_window(
         "block changed during scan"
     );
     for chunk in observed.chunks(COMMIT_CHUNK) {
-        commit(app, chain, chunk).await?;
+        commit(app, chain, chain_id, chunk).await?;
     }
     state.healthy_marked = true;
     if unavailable.is_some() {
@@ -405,48 +378,12 @@ pub(super) async fn scan_window(
     Ok(Block::Scanned { next: last + 1 })
 }
 
-/// A top-level transaction that pays a watched address or is sent from one.
+/// A top-level transaction that pays a watched address.
 struct Native {
     /// Index in the window.
     block: usize,
     hash: String,
     from: String,
-    /// The watched recipient, when the transaction carries value to one.
-    payment: Option<String>,
-    /// Sent from a watched address.
-    spending: bool,
+    to: String,
     value: BigUint,
-    /// For nodes whose receipts lack `effectiveGasPrice`.
-    gas_price: Value,
-}
-
-/// What a transaction cost its sender: gas at the price actually paid, plus the L1 data fee that
-/// OP-stack receipts report separately.
-fn fee(receipt: &Value, gas_price: &Value) -> anyhow::Result<BigUint> {
-    let price = match &receipt["effectiveGasPrice"] {
-        Value::Null => quantity(gas_price)?,
-        price => quantity(price)?,
-    };
-    let l1 = match &receipt["l1Fee"] {
-        Value::Null => BigUint::default(),
-        fee => quantity(fee)?,
-    };
-    Ok(quantity(&receipt["gasUsed"])? * price + l1)
-}
-
-/// The subset of `addresses` that some reference owns: one lookup through the
-/// `mapping_address` index, however many addresses a window of blocks touches.
-async fn owned_addresses(app: &App, addresses: &[&str]) -> anyhow::Result<BTreeSet<String>> {
-    let distinct: BTreeSet<&str> = addresses.iter().copied().collect();
-    if distinct.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    let owned: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT address FROM receive_mappings
-         WHERE address IN (SELECT value FROM json_each(?))",
-    )
-    .bind(serde_json::to_string(&distinct)?)
-    .fetch_all(&app.db)
-    .await?;
-    Ok(owned.into_iter().collect())
 }

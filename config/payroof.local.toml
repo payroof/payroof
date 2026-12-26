@@ -13,13 +13,25 @@ name = "Anvil"
 rpc = "http://127.0.0.1:8545"
 confirmations = 2
 start_height = 0
+# create2_factory = "0x..."  # printed by contracts/script/Deploy.s.sol
 [[chains.assets]]
 id = "eip155:31337/slip44:60"
 kind = "native"
 symbol = "ETH"
 decimals = 18
+retain_minimum = "500000000000000"
 
 # Omitted limits retain safe defaults. Zero, negative, and excessive values fail startup.
+# How long unpaid addresses are watched and how many there may be.
+[addresses]
+unpaid_watch_days = 7
+project_unpaid = 10000           # quota of a project ...
+per_permanent = 10               # ... plus this per permanent (paid) address
+server_unpaid = 5000000
+reserved_percent = 20            # kept from projects that have not proven themselves ...
+reserved_after_permanent = 100   # ... until they have this many permanent addresses
+min_free_bytes = 104857600       # nothing new is created below this much free disk
+
 [limits]
 project_per_minute = 3
 pairing_per_minute = 5
@@ -28,8 +40,9 @@ challenge_per_minute = 10
 public_per_day = 30
 reads_per_minute = 300
 mutations_per_minute = 30
-allocations_per_minute = 120
-paths_per_minute = 30
+allocations_per_minute = 120          # PUT requests of one project
+server_allocations_per_minute = 6000  # new addresses over all projects
+address_reads_per_minute = 120
 general_body = 16384
 pairing_body = 2048
 project_body = 32768
@@ -38,12 +51,12 @@ project_concurrency = 8
 pairing_concurrency = 8
 allocation_concurrency = 32
 pairing_capacity = 10000
-path_page = 1000
+address_page = 1000
 rate_limit_entries = 100000
 
 # How long history is kept (days, 1-3650). Omitted keys keep these defaults.
 [retention]
-# Webhook deliveries and their events; one still undelivered after this long is given up.
+# Webhook events: retried until this many days after they happened.
 delivery_days = 14
 # Revoked access credentials.
 revoked_access_days = 30

@@ -31,6 +31,12 @@ impl Error {
     pub fn unavailable(code: &'static str) -> Self {
         Self(StatusCode::SERVICE_UNAVAILABLE, code)
     }
+    pub fn rate_limited() -> Self {
+        Self(StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+    }
+    pub fn internal() -> Self {
+        Self(StatusCode::INTERNAL_SERVER_ERROR, "internal")
+    }
     /// Stored data failed validation: never served, always a server error.
     pub fn corrupt() -> Self {
         Self(StatusCode::INTERNAL_SERVER_ERROR, "persisted_data_invalid")
@@ -55,13 +61,18 @@ impl From<sqlx::Error> for Error {
             sqlx::Error::Database(ref e) if matches!(e.code().as_deref(), Some("5" | "6")) => {
                 Self::unavailable("database_unavailable")
             }
-            _ => Self(StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+            // SQLITE_FULL: the transaction was rolled back, so nothing was written.
+            sqlx::Error::Database(ref e) if e.code().as_deref() == Some("13") => {
+                Self(StatusCode::INSUFFICIENT_STORAGE, "storage_full")
+            }
+            _ => Self::internal(),
         }
     }
 }
 impl From<anyhow::Error> for Error {
-    fn from(_: anyhow::Error) -> Self {
-        Self(StatusCode::INTERNAL_SERVER_ERROR, "internal")
+    fn from(e: anyhow::Error) -> Self {
+        e.downcast::<sqlx::Error>()
+            .map_or_else(|_| Self::internal(), Self::from)
     }
 }
 impl From<serde_json::Error> for Error {

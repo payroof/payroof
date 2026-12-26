@@ -1,7 +1,12 @@
-# Payroof API · HTTP reference
+---
+title: HTTP API
+description: Every route, request, response and error code of the Payroof API.
+---
 
-Every route, request and response of the Payroof API. For running it, see the
-[README](../README.md).
+# HTTP API
+
+Every route, request and response of the Payroof API. New to it? Start with
+[Getting started](getting-started.md).
 
 ## Contract at a glance
 
@@ -15,11 +20,8 @@ Every route, request and response of the Payroof API. For running it, see the
 | GET | `/v1/altcha?purpose=project\|pairing\|recovery` | none | 200 |
 | POST | `/v1/projects` | ALTCHA `project` | 201 |
 | GET | `/v1/projects/{project}` | P, any permission | 200 |
-| PUT | `/v1/projects/{project}/references/{reference}` | P, `references` | 201 new / 200 existing |
-| GET | `/v1/projects/{project}/references/{reference}/transfers` | P, `references` | 200 |
-| GET | `/v1/projects/{project}/paths` | P, `paths` | 200, plain text |
-| GET | `/v1/projects/{project}/holdings` | P, `holdings` | 200 |
-| GET | `/v1/projects/{project}/holdings/{asset}/addresses` | P, `holdings` | 200 |
+| PUT | `/v1/projects/{project}/references/{order_id}` | P, `references` | 201 new / 200 existing |
+| GET | `/v1/projects/{project}/addresses` | P, `addresses` | 200 |
 | GET | `/v1/projects/{project}/access` | P, `access` | 200 |
 | POST | `/v1/projects/{project}/access` | P, `access` | 201 |
 | DELETE | `/v1/projects/{project}/access/{id}` | P, `access` | 204 |
@@ -33,9 +35,12 @@ Every route, request and response of the Payroof API. For running it, see the
 | POST | `/v1/recovery` | ALTCHA `recovery` | 200 |
 | PUT | `/v1/recovery/{id}` | Ed25519 signature | 200 |
 
-Exactly five immutable permissions exist: `references`, `paths`, `webhooks`,
-`access`, `holdings`. Initial and recovered credentials have all five. Delegated credentials
+Exactly four immutable permissions exist: `references`, `addresses`, `webhooks`,
+`access`. Initial and recovered credentials have all four. Delegated credentials
 are issued through Pairing.
+
+Payroof hands out an address, watches it and reports payments. It is not a payment archive:
+the shop keeps the history of its orders and payments, and the blockchain is the final truth.
 
 JSON bodies require `Content-Type: application/json`. Unknown request fields are
 rejected. Examples use placeholders for generated values and abbreviate ALTCHA
@@ -45,7 +50,7 @@ use base64url without padding. Dates use RFC3339 UTC, while durations are second
 Responses have `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and
 `X-Request-ID`. A 204 has no response body.
 
-### Health and proof of work
+## Health and proof of work
 
 `GET /healthz` → `{"alive":true}`. `GET /readyz` → `{"ready":true}` only when the
 database, all configured scanners, and delivery worker are healthy and current;
@@ -54,166 +59,362 @@ otherwise 503 `worker_unready`. Liveness alone does not mean scanning is operati
 `GET /v1/altcha?purpose=project` returns an ALTCHA challenge, for example:
 
 ```json
-{"parameters":{"algorithm":"PBKDF2/SHA-256","cost":5000,"data":{"purpose":"project"},"expiresAt":1890000000,"keyLength":32,"keyPrefix":"...","nonce":"...","salt":"..."},"signature":"..."}
+{
+  "parameters": {
+    "algorithm": "PBKDF2/SHA-256",
+    "cost": 5000,
+    "data": {
+      "purpose": "project"
+    },
+    "expiresAt": 1890000000,
+    "keyLength": 32,
+    "keyPrefix": "...",
+    "nonce": "...",
+    "salt": "..."
+  },
+  "signature": "..."
+}
 ```
 
 Use an ALTCHA-compatible solver and return the **unchanged challenge** and solution:
 
 ```json
-{"challenge":{"parameters":{"...":"exact issued parameters"},"signature":"..."},"solution":{"counter":42,"derivedKey":"..."}}
+{
+  "challenge": {
+    "parameters": {
+      "...": "exact issued parameters"
+    },
+    "signature": "..."
+  },
+  "solution": {
+    "counter": 42,
+    "derivedKey": "..."
+  }
+}
 ```
 
 This object is the `altcha` field below. Challenges expire in 120 seconds, are
 purpose-bound and durably single-use. Optional ALTCHA fields must be preserved.
 `solution.time` is optional.
 
-### Projects
+## Projects
 
-`POST /v1/projects`:
+A project chooses at creation how its addresses are made. The mode never changes.
 
-```json
-{"project":"my-store","recovery_key":{"algorithm":"ed25519","public_key":"<32-byte key>"},"watch_roots":[{"family":"eip155","path":"m/44'/60'/0'/1","key":{"algorithm":"bip32-secp256k1","public_key":"<33-byte compressed SEC1 key>","chain_code":"<32 bytes>"}}],"altcha":{"challenge":{"parameters":{},"signature":"..."},"solution":{"counter":42,"derivedKey":"..."}}}
-```
+| `mode` | An address is | Spending |
+|---|---|---|
+| `bip32` | child `index` of a public BIP-32 key | the Wallet signs with the child's private key |
+| `create2` | a deposit contract at a CREATE2 address computed from public terms | the merchant sweeps it through the factory ([contracts](contracts.md)) |
 
-→ `{"project":"my-store","token":"prf_...","permissions":["references","paths","webhooks","access","holdings"]}`
+Both modes work on every configured EVM chain, for native coins and ERC-20 tokens. `create2`
+is offered on a chain only when a factory is configured for it.
 
-Currently exactly one `eip155` root is supported, shared across configured EVM
-chains. Its path must be `m/44'/60'/<canonical slot>'/1`, with slot below 2³¹: payment
-addresses get a branch of their own, apart from the account's addresses (`…'/0/<index>`),
-so nothing else the merchant receives is taken for a payment.
-The recovery public key must be a nonweak Ed25519 key. Keep its private key offline.
-Recovery keys and watch material cannot be registered twice (even under another
-name/path). Project names are 1–63 lowercase ASCII letters/digits/hyphens and
-start and end alphanumeric.
-Project names are labels, not credentials: authorization comes only from the bearer token.
-
-`GET /v1/projects/my-store`:
+`POST /v1/projects` with `mode: "bip32"`:
 
 ```json
-{"project":"my-store","watch_roots":[{"family":"eip155","path":"m/44'/60'/0'/1","fingerprint":"sha256:..."}],"chains":[{"id":"eip155:1","name":"Ethereum","confirmations":12,"assets":[{"id":"eip155:1/slip44:60","symbol":"ETH","decimals":18}]}],"created_at":"2026-10-08T00:00:00Z"}
+{
+  "project": "shop",
+  "recovery_key": {
+    "algorithm": "ed25519",
+    "public_key": "<32-byte key>"
+  },
+  "mode": "bip32",
+  "watch_root": {
+    "family": "eip155",
+    "path": "m/44'/60'/0'/1",
+    "key": {
+      "algorithm": "bip32-secp256k1",
+      "public_key": "<33-byte compressed SEC1 key>",
+      "chain_code": "<32 bytes>"
+    }
+  },
+  "altcha": {
+    "challenge": {
+      "parameters": {},
+      "signature": "..."
+    },
+    "solution": {
+      "counter": 42,
+      "derivedKey": "..."
+    }
+  }
+}
 ```
 
-Deployment configuration defines chains, assets and confirmation rules.
-The Project view exposes their public catalog and watch-root fingerprints.
+With `mode: "create2"`, `create2` replaces `watch_root`:
 
-| Blockchain family | Support |
+```json
+{
+  "project": "shop",
+  "recovery_key": {
+    "algorithm": "ed25519",
+    "public_key": "<32-byte key>"
+  },
+  "mode": "create2",
+  "create2": {
+    "namespace": "0x<32 bytes>",
+    "merchant": "0x<20 bytes>"
+  },
+  "altcha": {
+    "challenge": {
+      "parameters": {},
+      "signature": "..."
+    },
+    "solution": {
+      "counter": 42,
+      "derivedKey": "..."
+    }
+  }
+}
+```
+
+The answer:
+
+```json
+{
+  "id": "prj_...",
+  "project": "shop",
+  "token": "prf_...",
+  "permissions": [
+    "references",
+    "addresses",
+    "webhooks",
+    "access"
+  ]
+}
+```
+
+- `id` is unique on the server. Project names are labels and are **not** unique; server
+  configuration for a project (`[projects.<id>]`) refers to the `id`. Authorization comes only
+  from the bearer token.
+- `bip32`: the path must be `m/44'/60'/<canonical slot>'/1`, with slot below 2³¹: payment
+  addresses get a branch of their own, apart from the account's addresses (`…'/0/<index>`).
+- `create2`: `namespace` is 32 bytes the Wallet derives from its seed and account number;
+  `merchant` is the only address that can sweep and that receives the money. It must not be zero.
+- The recovery public key must be a nonweak Ed25519 key. Keep its private key offline. Recovery
+  keys, watch roots and namespaces cannot be registered twice (`project_exists`,
+  `watch_root_in_use`, `namespace_in_use`), even under another name or path.
+- Project names are 1–63 lowercase ASCII letters/digits/hyphens and start and end alphanumeric.
+- When the server's `registration` is `invite`, the body also needs `"invite":"inv_..."`, a
+  one-time code from the operator (403 `invite_required`, 403 `invalid_invite`,
+  409 `invite_used`). When it is `closed`, creation is 403 `registration_closed`. A code sent
+  to an `open` server is refused as `invalid_invite` rather than silently ignored.
+
+`GET /v1/projects/shop` for a `bip32` project:
+
+```json
+{
+  "id": "prj_...",
+  "project": "shop",
+  "mode": "bip32",
+  "next_address_index": 18,
+  "watch_root": {
+    "family": "eip155",
+    "path": "m/44'/60'/0'/1",
+    "fingerprint": "sha256:..."
+  },
+  "chains": [
+    {
+      "id": "eip155:1",
+      "name": "Ethereum",
+      "confirmations": 12,
+      "assets": [
+        {
+          "id": "eip155:1/slip44:60",
+          "symbol": "ETH",
+          "decimals": 18,
+          "retain_minimum": "1000000000000000"
+        }
+      ]
+    }
+  ],
+  "quota": {
+    "unpaid": 5,
+    "limit": 10130,
+    "permanent": 13
+  },
+  "created_at": "2026-12-26T00:00:00Z"
+}
+```
+
+A `create2` project has `create2` instead of `watch_root`:
+
+```json
+{
+  "create2": {
+    "namespace": "0x...",
+    "merchant": "0x...",
+    "terms": [
+      {
+        "chain": "eip155:1",
+        "from_index": 0,
+        "factory": "0x...",
+        "init_code_hash": "0x...",
+        "merchant": "0x...",
+        "fee_recipient": null,
+        "fee_bps": 0
+      },
+      {
+        "chain": "eip155:1",
+        "from_index": 12,
+        "factory": "0x...",
+        "init_code_hash": "0x...",
+        "merchant": "0x...",
+        "fee_recipient": "0x...",
+        "fee_bps": 100
+      }
+    ]
+  }
+}
+```
+
+- `next_address_index` is the first index never issued: every address the project ever had has a
+  lower index. A Wallet can therefore check all of them without Payroof.
+- `quota.unpaid` counts unpaid addresses whose `watch_until` has not passed, `quota.limit` is how
+  many the project may have, and `quota.permanent` the addresses kept for good.
+- `terms` are immutable ranges, ordered by configured chain and then `from_index`. The terms of
+  index `i` on a chain are those of the range with the highest `from_index` that is not above `i`. The first range of a chain starts
+  at 0. When the operator changes the fee or the factory, the next new address opens a new range in the
+  same transaction; addresses issued before keep their terms. `fee_recipient` is `null` exactly
+  when `fee_bps` is 0.
+- The address of index `i` is `keccak256(0xff ‖ factory ‖ salt ‖ init_code_hash)[12..]` with
+  `salt = keccak256(abi.encode(keccak256("payroof.deposit.v1"), bytes32 namespace, uint256 i))`.
+  [contracts.md](contracts.md) defines the init code. Clients must compute it themselves.
+- `retain_minimum` is in the asset's smallest unit; see [the lifetime of an address](#the-lifetime-of-an-address).
+- Projects cannot add chains or assets; the deployment configuration defines them.
+
+Future address families (Bitcoin, Tron, TON) are not implemented. Namespaced chain and asset
+identifiers and `destinations[]` are the extension boundary.
+
+## References
+
+`PUT /v1/projects/shop/references/ORDER-42`, empty body:
+
+```json
+{
+  "project": "shop",
+  "reference": "ORDER-42",
+  "index": 17,
+  "watch_until": "2027-01-02T12:00:00Z",
+  "destinations": [
+    {
+      "chain": "eip155:1",
+      "address": "0x..."
+    }
+  ]
+}
+```
+
+- The first call answers 201 with a new `index`. While the record exists, every repeat answers
+  200 with the same index and the same addresses, also under concurrent calls.
+- **Addresses may differ between chains.** Always use the address listed for the chain.
+- Every repeat moves `watch_until` of an unpaid address to now + `unpaid_watch_days`. It never
+  moves back. `watch_until` is `null` once the address is permanent.
+- The index is chosen by the server, never by the client, and is never used again, not even after
+  the record is deleted. Indexes may have gaps.
+- A chain added to the server later can add a destination to an existing order. An address already
+  returned for a chain never changes. A new chain appears once Payroof has recorded the height it
+  scans from, so a payment to a returned address is never missed.
+- `order_id` is a case-sensitive opaque identifier (1–128 ASCII letters/digits or `-._~`).
+
+New references are refused, while repeats keep working, with:
+
+| Error | Meaning |
 |---|---|
-| `eip155` | EVM native assets and ERC-20 tokens |
-| Bitcoin, Tron, TON | Future adapters, not implemented |
+| 409 `address_quota_exceeded` | The project has as many unpaid addresses as its quota allows |
+| 503 `address_capacity` | The server's shared limit of unpaid addresses is reached |
+| 507 `storage_low` | The server is short of disk space |
+| 409 `derivation_exhausted` | No index below 2³¹ is left |
+| 503 `chains_not_ready` | No chain can be offered yet (a server that just started for the first time) |
 
-`watch_roots[]`, `family`, namespaced chain/asset identifiers and `destinations[]`
-are the extension boundary. Every destination contains only `chain` and `address`.
+## The lifetime of an address
 
-### References and paths
+- **Unpaid** addresses are watched until `watch_until`. After that they are deleted, but only once
+  every configured chain has a block with a later timestamp that is itself `confirmations` deep, and no
+  transfer or webhook of the address is unfinished. Until the deletion the address is watched
+  without gaps and `PUT` still returns it.
+- **Permanent** addresses are watched for good, on every chain of the project. An address becomes permanent when one
+  transfer of at least the asset's `retain_minimum` is confirmed. Smaller transfers are reported by webhook
+  but do not keep the address.
+- **After the deletion** the same `order_id` gets a **new index and new addresses**. `PUT` is idempotent
+  only while the record exists. A payment to the deleted address causes **no webhook**: the money is
+  still controlled by the merchant, but only the Wallet's full check finds it. Show a buyer an
+  address only while the order can be paid, and call `PUT` again before showing it later.
 
-`PUT /v1/projects/my-store/references/ORDER-42`, empty body:
+## Addresses
 
-```json
-{"project":"my-store","reference":"ORDER-42","destinations":[{"chain":"eip155:1","address":"0x..."},{"chain":"eip155:137","address":"0x..."}]}
-```
-
-References are case-sensitive opaque identifiers (1–128 ASCII letters/digits or
-`-._~`). Allocation is atomic and idempotent within a Project. Repeating
-a reference returns the same address. Internal indexes are never exposed here.
-
-`GET /v1/projects/my-store/references/ORDER-42/transfers` lists what the reference's
-address received, so an order can be reconciled without relying on webhooks (which
-are given up after 20 failed attempts or 14 days). It needs the same `references` permission as allocation:
-
-```json
-{"project":"my-store","reference":"ORDER-42","address":"0x...","transfers":[{"transfer":"tr_...","chain":"eip155:1","asset":"eip155:1/slip44:60","address":"0x...","from":"0x...","transaction":"0x...","amount":"1000000000000000000","state":"confirmed","block":{"height":"12345","hash":"0x..."}}]}
-```
-
-Each transfer has the webhook payload's fields (`from` is the payer: the transaction's
-sender for a native transfer, the `Transfer` log's `from` for a token), plus `state`: `seen`, `confirmed` or
-`orphaned`. Orphaned transfers (their block left the canonical chain) are included so a
-client can retract them; a transfer that is observed again returns to `seen`. Transfers
-are ordered by block height, then `transfer`, and at most 1000 are returned (a reference
-is one order). A reference that was never allocated is `404 not_found`; a malformed one
-is `400 invalid_reference`. The request counts against the general read rate limit.
-
-Every project is watched for exactly the assets in the deployment configuration;
-projects cannot add any. `GET /v1/projects/my-store` lists each configured chain
-with its assets.
-
-`GET /v1/projects/my-store/paths?scope=confirmed&limit=200&cursor=<opaque>` returns
-`text/plain; charset=utf-8`, **not JSON**:
-
-```text
-m/44'/60'/0'/1/0
-m/44'/60'/0'/1/2
-```
-
-`scope` is `confirmed` (default) or `all`. Default limit is min(200, configured
-page cap), maximum configured cap ≤1000. The response includes
-`Payroof-Next-Cursor: <opaque>` and `Payroof-Has-More: true|false`, even on empty
-pages. Preserve the cursor for the next request. It is authenticated and bound
-to Project and scope. `all` enumerates allocations. `confirmed` enumerates paths
-that have received confirmed transfers. Entries may have index gaps.
-
-### Holdings
-
-What the watched addresses hold, so a wallet with millions of payment addresses can show one
-balance per asset and find the addresses that hold funds without asking a node about each.
-Payroof is an **index, not the source of truth**: a wallet must re-verify on-chain every
-address it signs for. Only **confirmed** movements (at the chain's confirmation depth) change
-holdings, so a reorg never touches them. Both routes need the `holdings` permission and count
-against the general read rate limit.
-
-`GET /v1/projects/my-store/holdings` returns one entry per asset, read from an aggregate the
-scanner maintains (the cost is the number of assets, never the number of addresses):
+`GET /v1/projects/shop/addresses?limit=200&cursor=<opaque>` lists where the project was paid, so
+a Wallet can find its money quickly:
 
 ```json
-{"assets":[{"chain":"eip155:1","asset":"eip155:1/erc20:0x...","total":"123450000","addresses":"1532","height":"21000000"}]}
+{
+  "items": [
+    {
+      "chain": "eip155:1",
+      "index": 17
+    },
+    {
+      "chain": "eip155:8453",
+      "index": 17
+    }
+  ],
+  "next": "<opaque>",
+  "has_more": false
+}
 ```
 
-`total` is the sum of the balances and `addresses` the number holding more than zero, both as
-decimal strings. `height` is the highest block of the chain whose movements are included. Assets
-nobody holds are omitted.
+- One item per (chain, index) on which a transfer of at least `retain_minimum` was confirmed, in the order
+  this happened. An item never changes, moves or disappears.
+- `next` is always returned, also with an empty page. Store it: passing it later returns only
+  what was added since. It is authenticated and bound to the project (`invalid_cursor` otherwise).
+- `limit` is 1–1000 (default 200, at most the server's `address_page`; else `invalid_page`). The route has its own rate limit.
+- The list does not contain smaller payments or payments that arrived after an address was
+  deleted. For those, check every index below `next_address_index` on-chain.
 
-`GET /v1/projects/my-store/holdings/{asset}/addresses?limit=200&cursor=<opaque>` lists the addresses
-with a positive balance of one asset, largest first (equal balances: higher derivation index
-first), through an index. `{asset}` is the CAIP-19 id with its `/` percent-encoded
-(`eip155:1%2Ferc20:0x...`); a malformed one is `400 invalid_asset`, an asset nobody holds an empty page.
-`limit` is 1-1000 (default 200, else `400 invalid_page`). `cursor` is the previous `next`:
-authenticated and bound to the Project and asset (`400 invalid_cursor` otherwise).
+## Access
 
-```json
-{"items":[{"address":"0x...","index":"17","reference":"ORDER-42","balance":"25000000","approximate":false,"payers":["0x..."]}],"next":"<opaque>"}
-```
-
-- `index` is the derivation index of the address (`<path>/17`); the wallet derives its key from it.
-- `balance` is an exact integer in the asset's smallest unit. Outgoing movements are included:
-  token `Transfer`s out of the address, and native transactions it sent (value plus gas fee,
-  including an OP-stack L1 fee; a reverted transaction costs only its fee). Spending that
-  exceeds what Payroof saw arrive (funds that predate scanning, or internal transfers
-  Payroof cannot see) clamps the balance to zero and sets `"approximate": true`, which stays;
-  the balance may then be lower than the truth.
-- `payers` are the distinct `from` addresses of confirmed incoming transfers of this asset, most
-  recent first, at most 8, for screening.
-- `next` is `null` on the last page.
-
-### Access
-
-`GET /v1/projects/my-store/access` lists the live credentials, ordered by creation:
+`GET /v1/projects/shop/access` lists the live credentials, ordered by creation:
 
 ```json
-{"access":[{"id":"acc_...","name":"First wallet","permissions":["references","paths","webhooks","access","holdings"],"created_at":"2026-10-08T00:00:00Z"}]}
+{
+  "access": [
+    {
+      "id": "acc_...",
+      "name": "First wallet",
+      "permissions": [
+        "references",
+        "addresses",
+        "webhooks",
+        "access"
+      ],
+      "created_at": "2026-10-08T00:00:00Z"
+    }
+  ]
+}
 ```
 
 Revoked credentials are not listed and bearer secrets are never included (they are deleted
 30 days after revocation). A Project holds at most 100 live credentials; creating or delegating (pairing) more is
 409 `access_limit` until one is revoked. Recovery is exempt, so the owner can always get back
 in to revoke.
-`DELETE /v1/projects/my-store/access/acc_...` permanently revokes that credential
+`DELETE /v1/projects/shop/access/acc_...` permanently revokes that credential
 (204, idempotent). Unknown IDs and IDs of other Projects return 404. Both routes
 require `access`.
 
-`POST /v1/projects/my-store/access` with `{"name":"Cashier","permissions":["references","paths"]}`
+`POST /v1/projects/shop/access` with `{"name":"Cashier","permissions":["references","addresses"]}`
 issues a credential (201):
 
 ```json
-{"id":"acc_...","name":"Cashier","permissions":["references","paths"],"created_at":"2026-10-08T00:00:00Z","token":"prf_..."}
+{
+  "id": "acc_...",
+  "name": "Cashier",
+  "permissions": [
+    "references",
+    "addresses"
+  ],
+  "created_at": "2026-10-08T00:00:00Z",
+  "token": "prf_..."
+}
 ```
 
 The `token` is returned only in this response and is never listed. `name` is
@@ -224,7 +425,7 @@ or unknown permissions return 400 `invalid_json`; invalid names or permission
 sets return 400 `invalid_name` / `invalid_permissions`. Credentials are also
 issued by Project creation, pairing retrieval, and recovery.
 
-### Pairing: one resource, two actors
+## Pairing: one resource, two actors
 
 ```text
 Requester POST /v1/pairings → id + poll_secret + url
@@ -236,18 +437,53 @@ Requester POST url/token (S) → pending, or retrieve exactly one requested toke
 `POST /v1/pairings`:
 
 ```json
-{"name":"Store integration","permissions":["references","webhooks"],"altcha":{"challenge":{"parameters":{},"signature":"..."},"solution":{"counter":42,"derivedKey":"..."}}}
+{
+  "name": "Store integration",
+  "permissions": [
+    "references",
+    "webhooks"
+  ],
+  "altcha": {
+    "challenge": {
+      "parameters": {},
+      "signature": "..."
+    },
+    "solution": {
+      "counter": 42,
+      "derivedKey": "..."
+    }
+  }
+}
 ```
 
-→ `{"id":"pair_...","poll_secret":"pairsec_...","url":"https://api.payroof.top/v1/pairings/pair_...","expires_in":300,"interval":5}`
+The answer:
+
+```json
+{
+  "id": "pair_...",
+  "poll_secret": "pairsec_...",
+  "url": "https://api.payroof.top/v1/pairings/pair_...",
+  "expires_in": 300,
+  "interval": 5
+}
+```
 
 Names follow the same rules as access credential names (1–100 bytes, no control
 characters or surrounding whitespace). Permissions must be a nonempty, duplicate-free subset
-of the five permissions. Treat the name as **untrusted text**, not an identity.
+of the four permissions. Treat the name as **untrusted text**, not an identity.
 Viewing the URL does not approve or retrieve anything. `GET` returns:
 
 ```json
-{"id":"pair_...","name":"Store integration","permissions":["references","webhooks"],"status":"pending","expires_at":"2026-10-08T00:05:00Z"}
+{
+  "id": "pair_...",
+  "name": "Store integration",
+  "permissions": [
+    "references",
+    "webhooks"
+  ],
+  "status": "pending",
+  "expires_at": "2026-10-08T00:05:00Z"
+}
 ```
 
 `PUT` requires a live Project credential with `access` that holds every requested
@@ -259,7 +495,15 @@ With the poll secret as bearer, `POST /v1/pairings/{id}/token` returns 202
 `{"status":"pending","retry_after":5}` with `Retry-After: 5`, or 200:
 
 ```json
-{"status":"approved","project":"my-store","token":"prf_...","permissions":["references","webhooks"]}
+{
+  "status": "approved",
+  "project": "shop",
+  "token": "prf_...",
+  "permissions": [
+    "references",
+    "webhooks"
+  ]
+}
 ```
 
 Poll no faster than every five seconds. An invalid poll secret returns 401.
@@ -268,13 +512,28 @@ Retrieval is transactional and single-use, and the approving token must still
 be live. Pairing issues **a credential with exactly the requested permissions**.
 Metadata status may subsequently be `approved` or `consumed`.
 
-### Recovery
+## Recovery
 
 `POST /v1/recovery` begins recovery for the Project of a recovery key. A key owns at
 most one Project, so the key alone selects it; an unknown key is `404 not_found`:
 
 ```json
-{"recovery_key":{"algorithm":"ed25519","public_key":"<32-byte key>"},"altcha":{"challenge":{"parameters":{},"signature":"..."},"solution":{"counter":42,"derivedKey":"..."}}}
+{
+  "recovery_key": {
+    "algorithm": "ed25519",
+    "public_key": "<32-byte key>"
+  },
+  "altcha": {
+    "challenge": {
+      "parameters": {},
+      "signature": "..."
+    },
+    "solution": {
+      "counter": 42,
+      "derivedKey": "..."
+    }
+  }
+}
 ```
 
 → `{"id":"rcv_...","challenge":"<random base64url nonce>","expires_in":120}`
@@ -293,7 +552,20 @@ payroof-recovery-v2\n<origin>\n<id>\n<challenge>\n
 {"signature":"<64-byte Ed25519 signature>","name":"Recovered wallet"}
 ```
 
-→ `{"project":"my-store","token":"prf_...","permissions":["references","paths","webhooks","access","holdings"]}`
+The answer:
+
+```json
+{
+  "project": "shop",
+  "token": "prf_...",
+  "permissions": [
+    "references",
+    "addresses",
+    "webhooks",
+    "access"
+  ]
+}
+```
 
 Project and public key are loaded from the challenge, never selected at completion;
 the Project's name is returned only here, after the signature proves the key.
@@ -301,60 +573,55 @@ Challenges are origin/Project-bound, expire after 120 seconds, and succeed once
 even under concurrent requests. Existing credentials remain valid until revoked;
 use the recovered token to inspect and revoke compromised access.
 
-### Webhooks
+## Webhooks
 
-`POST /v1/projects/my-store/webhooks`:
+`POST /v1/projects/shop/webhooks`:
 
 ```json
 {"url":"https://receiver.example/payroof","events":["seen","confirmed"]}
 ```
 
-→ `{"id":"wh_...","url":"https://receiver.example/payroof","events":["seen","confirmed"],"secret":"whsec_..."}`
-
-Store the secret immediately. It is returned once. Events must be nonempty and
-unique, drawn from `seen` and `confirmed`; `orphaned` is not chosen separately (see below). Maximum 10 webhooks per Project.
-`GET /v1/projects/my-store/webhooks`:
+The answer:
 
 ```json
-{"webhooks":[{"id":"wh_...","url":"https://receiver.example/payroof","events":["seen","confirmed"],"created_at":"2026-10-08T00:00:00Z"}]}
+{
+  "id": "wh_...",
+  "url": "https://receiver.example/payroof",
+  "events": [
+    "seen",
+    "confirmed"
+  ],
+  "secret": "whsec_..."
+}
 ```
 
-`DELETE /v1/projects/my-store/webhooks/wh_...` → 204. Unknown IDs →404. To change
+Store the secret immediately. It is returned once. Events must be nonempty and unique, drawn
+from `seen` and `confirmed`; `orphaned` [comes with `seen`](webhooks.md#events). Maximum 10
+webhooks per Project.
+
+`GET /v1/projects/shop/webhooks`:
+
+```json
+{
+  "webhooks": [
+    {
+      "id": "wh_...",
+      "url": "https://receiver.example/payroof",
+      "events": [
+        "seen",
+        "confirmed"
+      ],
+      "created_at": "2026-10-08T00:00:00Z"
+    }
+  ]
+}
+```
+
+`DELETE /v1/projects/shop/webhooks/wh_...` → 204. Unknown IDs → 404. To change
 URL/events, create the replacement subscription, then delete the existing one.
 
-Delivery is POST JSON with `Payroof-Id`, `Payroof-Timestamp` (Unix seconds), and
-`Payroof-Signature: v1=<hex HMAC-SHA256>`:
-
-```json
-{"id":"evt_...","event":"confirmed","transfer":"...","project":"my-store","reference":"ORDER-42","chain":"eip155:1","asset":"eip155:1/slip44:60","address":"0x...","from":"0x...","transaction":"0x...","amount":"1000000000000000000","block":{"height":"12345","hash":"0x..."}}
-```
-
-`event` is `seen`, `confirmed` or `orphaned`. `transfer` identifies the transfer across its events. `address` is the receiving address and `from` the payer (for a token, the first indexed topic of the `Transfer` log, which is the token holder the tokens were taken from; for a native transfer, the transaction's `from`, the account that signed it). Screen `from` with your own policy: Payroof does not judge it. Amount is an integer in asset base units. Height is a decimal string. Decode the
-base64url suffix of `whsec_` to 32 bytes and authenticate
-`ASCII(timestamp) || "." || raw HTTP body`. Verify in constant time **before**
-parsing, reject timestamps beyond ±300 seconds, and deduplicate `Payroof-Id`.
-Events are emitted exactly when a transfer changes state: `seen` when it is first
-observed or observed again after a reorg, `confirmed` when it reaches the chain's
-confirmations, and `orphaned` when a reorg removes its block. A transfer can therefore
-be seen, orphaned and seen again. A webhook receives `orphaned` for a transfer for every
-`seen` it was, or is still due to be, sent (delivered or pending, not given up) that has no
-`orphaned` after it: a webhook subscribed to `seen` gets `orphaned` with it, one subscribed
-only to `confirmed` never does (it never received a `seen` to retract). A `seen` that is
-still waiting for a retry is not dropped: the receiver gets the `seen` and then its
-`orphaned`, in that order. A confirmed transfer is never orphaned.
-
-**Ordering and retries.** A webhook's events are delivered strictly in the order they were
-produced, one at a time: an event is attempted only after every earlier event of that
-webhook was delivered (answered 2xx) or given up, so for one transfer `seen`, `orphaned`,
-`seen`, `confirmed` always arrive in that order. A failed attempt (non-2xx, timeout,
-connection error) backs the whole webhook off, exponentially from 10 s up to about 48 min
-(with jitter), and the same event is retried first. After 20 failed attempts, or when it is
-still undelivered 14 days after it was queued (`retention.delivery_days`), the event is
-given up and no longer holds back the ones behind it; use the transfers listing to
-reconcile. Webhooks are independent: a slow or failing receiver delays only its own events,
-and the work done per second is bounded however many events are queued.
-Receivers should promptly return 2xx. Events are not an exactly-once settlement
-guarantee. Reorgs and downstream business policy still matter.
+The payload, the signature, the order of events and the retries are described in
+[Webhooks](webhooks.md).
 
 ## Public errors and security
 
@@ -366,18 +633,19 @@ Errors are JSON, including unmatched routes and method failures:
 
 | HTTP | Public codes |
 |---|---|
-| 400 | `invalid_json`, `invalid_request`, `invalid_purpose`, `invalid_altcha`, `invalid_project`, `invalid_recovery_key`, `unsupported_family`, `invalid_watch_root`, `invalid_reference`, `invalid_permissions`, `invalid_name`, `invalid_page`, `invalid_cursor`, `invalid_asset`, `invalid_events`, `invalid_webhook_url`, `unexpected_body` |
+| 400 | `invalid_json`, `invalid_request`, `invalid_purpose`, `invalid_altcha`, `invalid_project`, `invalid_recovery_key`, `unsupported_family`, `invalid_watch_root`, `invalid_create2`, `invalid_reference`, `invalid_permissions`, `invalid_name`, `invalid_page`, `invalid_cursor`, `invalid_events`, `invalid_webhook_url`, `unexpected_body` |
 | 401 | `unauthorized`, `invalid_signature` |
-| 403 | `forbidden` (wrong Project), `permission_denied` |
+| 403 | `forbidden` (wrong Project), `permission_denied`, `registration_closed`, `invite_required`, `invalid_invite` |
 | 404 | `not_found` |
 | 405 | `invalid_request` (method not allowed) |
 | 408 | `request_timeout` |
-| 409 | `conflict`, `project_exists`, `watch_root_in_use`, `altcha_replayed`, `derivation_exhausted`, `pairing_unavailable`, `pairing_approver_revoked`, `webhook_limit`, `access_limit` |
+| 409 | `conflict`, `project_exists`, `watch_root_in_use`, `namespace_in_use`, `invite_used`, `address_quota_exceeded`, `altcha_replayed`, `derivation_exhausted`, `pairing_unavailable`, `pairing_approver_revoked`, `webhook_limit`, `access_limit` |
 | 410 | `pairing_expired`, `pairing_consumed`, `recovery_challenge_expired`, `recovery_consumed` |
 | 413 | `body_too_large` |
 | 429 | `rate_limited`, `slow_down` (with `Retry-After: 5`) |
 | 500 | `internal`, `persisted_data_invalid` |
-| 503 | `database_unavailable`, `worker_unready`, `pairing_capacity` |
+| 503 | `database_unavailable`, `worker_unready`, `pairing_capacity`, `address_capacity`, `chains_not_ready` |
+| 507 | `storage_low` (creation is paused to keep a disk reserve), `storage_full` (nothing was written; retry) |
 
 Framework query/path rejections retain their HTTP status and use `invalid_request`.
 Use status/code rather than message text. Error responses never expose SQL, keys,
@@ -392,8 +660,8 @@ or stack traces. Request IDs support log correlation.
 * Only configured native/ERC20 assets are scanned. Worker state and observed transfers
   are durable in SQLite. Canonical block checks handle reorgs.
 * Public proof-of-work, durable replay protection, bounded bodies/concurrency,
-  rate/capacity limits, and 15-second HTTP request deadlines are enforced. Rate-limit
-  counters are kept per client or credential and per route class, never per request path
-  or method text, so a client cannot mint counters.
+  rate/capacity limits, and 15-second HTTP request deadlines are enforced. Rate limits count per
+  project for authenticated requests and per client address otherwise (IPv6: per /64), and per
+  route class, never per request path or method text, so a client cannot mint counters.
 * Only explicitly configured trusted proxy CIDRs can supply client IP forwarding.
   Do not log Authorization/poll secrets or expose untrusted names as HTML.

@@ -1,13 +1,12 @@
 //! The HTTP API: routes and the middleware stack. See `docs/http-api.md`.
 pub mod access;
+pub mod addresses;
 pub mod altcha;
 pub mod auth;
 pub mod error;
 mod guard;
 mod health;
-pub mod holdings;
 pub mod pairings;
-pub mod paths;
 pub mod projects;
 pub mod recovery;
 pub mod references;
@@ -56,16 +55,7 @@ pub fn router(app: App) -> Router {
                 app.config.limits.allocation_concurrency,
             )),
         )
-        .route(
-            "/v1/projects/{project}/references/{reference}/transfers",
-            get(references::transfers),
-        )
-        .route("/v1/projects/{project}/paths", get(paths::get))
-        .route("/v1/projects/{project}/holdings", get(holdings::totals))
-        .route(
-            "/v1/projects/{project}/holdings/{asset}/addresses",
-            get(holdings::addresses),
-        )
+        .route("/v1/projects/{project}/addresses", get(addresses::list))
         .route(
             "/v1/projects/{project}/access",
             get(access::list).post(access::create),

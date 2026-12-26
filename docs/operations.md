@@ -1,3 +1,8 @@
+---
+title: Operations
+description: 'Run Payroof in production: Docker, health checks, database, disk space, load test and backups.'
+---
+
 # Operations
 
 ## Docker
@@ -23,8 +28,8 @@ mounted at `/etc/payroof/payroof.toml`.
   with a heartbeat younger than 90 seconds. Workers write heartbeats about every 20
   seconds (immediately when health changes), not on every poll.
 - The binary's `healthcheck [URL]` command probes readiness; the image uses it.
-- A receiver that is down does not make Payroof unready; its deliveries wait in the queue (and
-  are given up after 20 attempts or `delivery_days`).
+- A receiver that is down does not make Payroof unready; its deliveries wait in the queue and
+  are given up `delivery_days` after their event.
 - `SIGTERM` turns readiness off, drains HTTP requests, then stops the workers.
 - The schema is applied at startup from [`migrations/`](../migrations).
 
@@ -47,24 +52,63 @@ committed in order, and reorgs are handled exactly as at the head.
 
 ## Database
 
-The SQLite database runs in WAL mode with `synchronous=NORMAL`; after a power loss the newest
-commits may be lost, in which case the scanner re-observes those blocks (webhooks are
-at-least-once). The pool has 6 connections with an 8 MiB page cache each, memory-mapped reads
+The SQLite database runs in WAL mode with `synchronous=FULL`: a commit is on disk before it is
+answered, because an allocation lost to a power cut would hand the same address to another
+order. The pool has 6 connections with an 8 MiB page cache each, memory-mapped reads
 up to 256 MiB, a WAL truncated to 64 MiB, incremental auto-vacuum and hourly `PRAGMA optimize`.
-Expired and old rows are deleted automatically (see [Retention](configuration.md#retention)),
-and freed pages are returned to the file, so the database follows the live data. The schema is
-one migration, `migrations/0001_initial.sql`; a database created by an older release (0.5.x) is
-not migrated and must be recreated.
+Old rows are deleted automatically (see [Retention](configuration.md#retention)) and freed pages
+are returned to the file, so the database follows the live data.
 
-Measured on the schema with random-looking data: a million references take about 170 MB
-(about 170 bytes each, indexes included) and a million transfers about 770 MB, so a million
-unpaid references cost far less than the transfers they will eventually produce. Queued
-deliveries are bounded by the retention window.
+The schema is one migration, `migrations/0001_initial.sql`. A database of 0.6.x or older is
+not migrated: start with an empty one.
+
+## Disk space
+
+- Below `addresses.min_free_bytes` of free space, new addresses and projects are refused
+  (507 `storage_low`); scanning, repeats of `PUT` and webhooks go on. One log line marks the
+  start and one the end.
+- If the disk is full all the same, writes fail as a whole (507 `storage_full`): the scanner
+  stays at its block and `PUT` returns no address. Everything resumes by itself when there is
+  room again.
+
+## Watching growth
+
+Every 10 minutes the log reports the number of permanent, unpaid and expired addresses, the
+growth of permanent ones, the age of the oldest expired address and the chain that holds
+deletion back. A growing age means that chain is behind or stopped.
+
+## Load test
+
+```sh
+cargo run --release --example loadtest -- seed /tmp/load.sqlite 4000000 1000000
+cargo run --release --example loadtest -- run /tmp/load.sqlite
+```
+
+`seed` builds a database through the real schema; `run` changes it and prints one JSON object
+with the size, `PUT` latencies, scanner lookup throughput, cleanup and report times.
+
+Measured in a container with 1 CPU and 1 GB of memory (no swap), starting with a cold page
+cache, on 5 million unpaid and 10 million permanent addresses:
+
+| What | Result |
+|---|---|
+| Database | 2.05 GB, about 137 bytes per address |
+| `PUT` of a new reference, p50 / p95 / p99 | 12 / 19 / 30 ms |
+| `PUT` of a known reference, p50 / p95 / p99 | 10 / 13 / 31 ms |
+| Scanner lookup, half of the addresses watched | 16,800 addresses per second |
+| Deleting expired addresses | 0.6 s per 1,000, 250,000 in 154 s |
+| Private memory; the rest is page cache | 48 MB |
+
+The defaults of `[addresses]` come from this run: 5 million unpaid addresses that all expire
+within a week are 8 deletions per second, against 1,600 the server manages. Only permanent
+addresses grow without a limit: every million adds about 140 MB.
 
 ## Backups
 
 Back up the SQLite database together with the three keys (see
-[configuration](configuration.md#environment)).
+[configuration](configuration.md#environment)). A restored backup has forgotten the addresses
+given out after it was made and would give them out again, so use it to recover data, not to
+keep serving existing projects: register new ones.
 
 ## Releases
 

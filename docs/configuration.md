@@ -1,3 +1,8 @@
+---
+title: Configuration
+description: 'The Payroof configuration file: chains, RPC endpoints, address quotas, limits and retention.'
+---
+
 # Configuration
 
 Payroof reads one TOML file, passed as the only argument.
@@ -10,6 +15,8 @@ the assets listed**; nothing can be added at runtime.
 
 ## File keys
 
+Unknown keys are rejected.
+
 | Key | Purpose |
 |---|---|
 | `bind`, `origin` | Listen address and the public origin clients use |
@@ -17,14 +24,94 @@ the assets listed**; nothing can be added at runtime.
 | `database` | SQLite URL; its directory must be writable |
 | `development` | Allows HTTP origins/RPCs and private webhook targets. **Never in production** |
 | `trusted_proxies` | CIDRs whose forwarding headers set the client IP |
-| `[[chains]]` | `id` (`eip155:<n>`), `name` (display, 1-40 chars), `rpc` (a URL or a list of URLs, see [RPC endpoints](#rpc-endpoints)), `confirmations`, optional `poll_interval_ms`, optional `max_concurrency`, optional `start_height` (default: the head at first run) |
-| `[[chains.assets]]` | `id` (`eip155:<n>/slip44:<coin>` or `eip155:<n>/erc20:<contract>`), `kind`, `symbol`, `decimals` |
+| `registration` | Who may create a project: `"open"` (default), `"invite"` or `"closed"`; see [Registration](#registration) |
+| `invite_hashes` | SHA-256 (hex) of the one-time codes that `invite` accepts |
+| `[[chains]]` | `id` (`eip155:<n>`), `name` (display, 1-40 chars), `rpc` (a URL or a list of URLs, see [RPC endpoints](#rpc-endpoints)), `confirmations`, optional `poll_interval_ms`, optional `max_concurrency`, optional `start_height` (default: the head at first run), optional `create2_factory` |
+| `[[chains.assets]]` | `id` (`eip155:<n>/slip44:<coin>` or `eip155:<n>/erc20:<contract>`), `kind`, `symbol`, `decimals`, `retain_minimum` |
+| `[addresses]` | How long unpaid addresses are watched and how many there may be; see [Addresses](#addresses) |
+| `[create2]` | The fee of deposit contracts; see [Deposit contracts](#deposit-contracts) |
+| `[projects."prj_..."]` | Settings of one project; see [Projects](#projects) |
 | `[limits]` | Rate, body, concurrency and capacity limits; omitted keys keep the defaults below |
 | `[retention]` | How long delivery history and revoked credentials are kept; see [Retention](#retention) |
 
+## Addresses
+
+A confirmed transfer of at least the asset's `retain_minimum` keeps its address for good.
+Every other address is watched for `unpaid_watch_days` after the last `PUT` and then deleted,
+once every configured chain has moved past that time (see
+[the lifetime of an address](http-api.md#the-lifetime-of-an-address)).
+
+`retain_minimum` is required for every asset, in the asset's smallest unit (a decimal string
+or an integer, above zero). The example configuration uses about one US dollar.
+
+> [!WARNING]
+> Permanent addresses are never deleted. A low `retain_minimum` lets anyone grow
+> your database for good, cheaply: paying `retain_minimum` to their own project's address costs
+> them only the fees, since the money stays theirs. Keep it high enough to hurt, and review it
+> when prices change.
+
+| Key in `[addresses]` | Default | Meaning |
+|---|---|---|
+| `unpaid_watch_days` | 7 | Days an unpaid address is watched after the last `PUT` (1-3650) |
+| `project_unpaid` | 10000 | Unpaid addresses a project may have ... |
+| `per_permanent` | 10 | ... plus this many per permanent address it has |
+| `server_unpaid` | 5000000 | Unpaid addresses on the whole server, expired ones awaiting deletion included |
+| `reserved_percent` | 20 | Share of `server_unpaid` that new projects cannot use (0-99) |
+| `reserved_after_permanent` | 100 | Permanent addresses from which a project may use that share |
+| `min_free_bytes` | 1073741824 | Below this much free disk, no address and no project is created (507 `storage_low`) |
+
+An unpaid address takes roughly 140 bytes, so 5,000,000 of them are about 700 MB. The log
+warns when a project or the server reaches 80% of its limit, and every 10 minutes reports the
+counts, the oldest expired address and the chain that holds deletion back. **A chain that is
+stopped or behind holds back every deletion**, so remove a dead chain from the configuration.
+
+## Registration
+
+`open` lets anyone who solves the proof of work create a project. `closed` refuses all of
+them. With `invite`, run `payroof invite`: it prints a code and its hash. Give the code to one
+person and add the hash to `invite_hashes`; each code creates one project, ever.
+
+## Deposit contracts
+
+`create2` projects are offered on the chains that have a `create2_factory`
+(see [contracts](contracts.md) for deploying it). The contracts are **not audited**: do not
+configure a factory on a main network. Payroof checks the factory's `DEPOSIT_CODE_HASH` on
+chain before using it, and asks again every minute while the check fails.
+
+```toml
+[create2]
+fee_recipient = "0x..."   # required when any fee is above 0
+default_fee_bps = 0       # basis points, at most 500
+```
+
+- A changed fee or factory applies to new addresses only. Addresses already handed out keep
+  their terms for good.
+- Until a new factory is verified, the old one stays in use.
+- A factory cannot be removed from a configured chain once addresses use it. Removing the
+  whole chain is allowed.
+
+## Projects
+
+`[projects."prj_..."]` names a project by the `id` that its creation returned. An unknown id,
+or `fee_bps` on a `bip32` project, stops the server at startup.
+
+| Key | Meaning |
+|---|---|
+| `trusted` | May use the reserved share of `server_unpaid` (default `false`) |
+| `unpaid_quota` | Replaces the computed quota |
+| `fee_bps` | Fee of this `create2` project instead of `default_fee_bps` |
+
+## Adding and removing chains
+
+A new chain records its start height first, then watches every existing address on it, in
+batches that survive restarts. It is offered in `PUT` once the height is saved. A chain that
+gets its first `create2_factory` pauses scanning until the same is done. Nothing is deleted
+while a chain is being filled in. A removed chain is no longer scanned or offered and no
+longer holds back deletions; adding it again fills it in again.
+
 ## RPC endpoints
 
-`rpc` is a single URL (as before) or a list in priority order, at most 8, all HTTPS
+`rpc` is a single URL or a list in priority order, at most 8, all HTTPS
 outside development:
 
 ```toml
@@ -68,32 +155,37 @@ confirmations = 12
 
 Defaults (all validated at startup; a zero, negative or excessive value is rejected):
 
-| Key | Default | Meaning |
+| Key in `[limits]` | Default | Meaning |
 |---|---|---|
-| `project_per_minute`, `pairing_per_minute`, `recovery_per_minute`, `challenge_per_minute` | 3, 5, 5, 10 | Per client IP: project creation, pairing creation, recovery routes, ALTCHA challenges |
-| `public_per_day` | 30 | Per client IP: project and pairing creations per day |
-| `reads_per_minute`, `mutations_per_minute`, `allocations_per_minute`, `paths_per_minute` | 300, 30, 120, 30 | Per credential (or client IP without one): GET requests, POST/DELETE requests, PUT requests (reference allocation, pairing approval), path listings |
+| `project_per_minute`, `pairing_per_minute`, `recovery_per_minute`, `challenge_per_minute` | 3, 5, 5, 10 | Per client: project creation, pairing creation, recovery routes, ALTCHA challenges |
+| `public_per_day` | 30 | Per client: project and pairing creations per day |
+| `reads_per_minute`, `mutations_per_minute`, `allocations_per_minute` | 300, 30, 120 | Per project (per client without a live credential): GET requests, POST/DELETE requests, PUT requests |
+| `address_reads_per_minute` | 120 | Per project: requests of the address feed |
+| `server_allocations_per_minute` | 6000 | New addresses over all projects; repeats do not count |
 | `general_body`, `pairing_body`, `project_body` | 16384, 2048, 32768 | Maximum request body in bytes |
 | `concurrency`, `project_concurrency`, `pairing_concurrency`, `allocation_concurrency` | 64, 8, 8, 32 | In-flight requests overall and for project creation, pairing creation and reference allocation |
 | `pairing_capacity` | 10000 | Live pairing requests |
-| `path_page` | 1000 | Maximum `limit` for the paths listing (1-1000) |
-| `rate_limit_entries` | 100000 | Rate-limit counters kept at once |
+| `address_page` | 1000 | Maximum `limit` of the address feed (1-1000) |
+| `rate_limit_entries` | 100000 | Clients counted at once; when full, new clients share one counter per route class |
+
+A client is an IPv4 address or an IPv6 /64. Rate limits are kept **in memory**: they belong to
+one server process and start again after a restart.
 
 ## Retention
 
-A maintenance worker runs once a minute and deletes in small batches (at most 1,000 rows per
-statement, each walking an index), so the database stays bounded however long the service
-runs and pruning never holds the writer for long.
+A maintenance worker deletes in small batches, each walking an index, so cleanup never holds
+the writer for long.
 
-| Key | Default | Meaning |
+| Key in `[retention]` | Default | Meaning |
 |---|---|---|
-| `delivery_days` | 14 | Delivered and given-up webhook deliveries and their events are deleted this many days after they were queued. A delivery still undelivered after this long is given up (so a receiver that stays down cannot grow the queue forever) and deleted on the next run. |
+| `delivery_days` | 14 | A webhook event is retried until this many days after it happened, then given up. Finished deliveries and their events are deleted after the same time. |
 | `revoked_access_days` | 30 | Revoked access credentials are deleted this many days after revocation. |
 
-Always pruned, not configurable: expired pairings and recovery challenges (a day after they
-expire), proof-of-work replay records and rate-limit counters (minutes after they expire), and
-block hashes older than the newest 1,024 per chain. Projects, references and transfers are
-permanent.
+Always pruned, not configurable: unpaid addresses (above); transfers that are confirmed or
+orphaned, older than the newest 1,024 blocks of their chain and owed to no receiver (orphaned
+ones are kept at least a day); expired pairings and recovery challenges; proof-of-work replay
+records; old block hashes. Projects, permanent addresses and their terms are kept for good.
+Payroof is not a payment archive: keep your order and payment history in your own system.
 
 ## Environment
 

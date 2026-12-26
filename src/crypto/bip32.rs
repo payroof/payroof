@@ -59,14 +59,16 @@ fn derive_public_child(watch: &WatchKey, index: u32) -> Result<PublicKey, Derive
     PublicKey::from_affine(point.to_affine()).map_err(|_| DeriveError::InvalidChild)
 }
 
-fn evm_address(pubkey: &PublicKey) -> String {
+fn evm_address(pubkey: &PublicKey) -> [u8; 20] {
     let p = pubkey.to_sec1_point(false);
     let hash = Keccak256::digest(&p.as_bytes()[1..]);
-    format!("0x{}", hex::encode(&hash[12..]))
+    let mut address = [0; 20];
+    address.copy_from_slice(&hash[12..]);
+    address
 }
 
 /// The EVM address of the non-hardened child `index` of a watch key.
-pub fn derive_evm_address(watch: &WatchKey, index: u32) -> Result<String, DeriveError> {
+pub fn derive_evm_address(watch: &WatchKey, index: u32) -> Result<[u8; 20], DeriveError> {
     Ok(evm_address(&derive_public_child(watch, index)?))
 }
 

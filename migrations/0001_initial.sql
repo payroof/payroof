@@ -4,22 +4,59 @@
 --   * Timestamps are Unix seconds (INTEGER). Amounts are decimal strings (they exceed 64 bits).
 --   * Every hot query is served by an index named below; tests/query_plans.rs asserts it with
 --     EXPLAIN QUERY PLAN, so an index that stops being used fails the build.
---   * Tables that grow for as long as the service runs are pruned by src/maintenance.rs; the
---     index each prune statement walks is marked "(prune)".
---   * Indexes on rows that are mostly "done" are partial, so they only hold the working set.
+--   * Payroof is not an archive: unpaid addresses, transfers and deliveries are deleted by
+--     src/maintenance when nothing can need them; the index each cleanup walks is marked "(prune)".
+--   * Big tables use the small integer id of a chain, not its CAIP-2 name.
 
 -- ---------------------------------------------------------------------------------------------
--- Projects, watch roots, access credentials
+-- Chains
+-- ---------------------------------------------------------------------------------------------
+
+CREATE TABLE chain_state (
+    id              INTEGER PRIMARY KEY,
+    chain           TEXT    NOT NULL UNIQUE,
+    -- First block ever scanned and the next one to scan; NULL until the start height is saved.
+    start_height    INTEGER,
+    next_height     INTEGER,
+    -- Highest block that is `confirmations` deep, and its timestamp; both only ever grow.
+    final_height    INTEGER,
+    final_time      INTEGER,
+    healthy         INTEGER NOT NULL DEFAULT 0 CHECK (healthy IN (0, 1)),
+    -- The CREATE2 factory verified on chain: the only one new terms may use.
+    create2_factory BLOB    CHECK (length(create2_factory) = 20),
+    -- Whether every address record is watched on this chain, and the last record done.
+    backfill_next   INTEGER NOT NULL DEFAULT 0,
+    backfilled      INTEGER NOT NULL DEFAULT 0 CHECK (backfilled IN (0, 1))
+);
+
+-- Hashes and times of recently scanned blocks, to detect reorgs; only the newest are kept.
+CREATE TABLE chain_blocks (
+    chain_id    INTEGER NOT NULL REFERENCES chain_state (id),
+    height      INTEGER NOT NULL,
+    hash        TEXT    NOT NULL,
+    parent_hash TEXT    NOT NULL,
+    time        INTEGER NOT NULL,
+    PRIMARY KEY (chain_id, height)
+) WITHOUT ROWID;
+
+-- ---------------------------------------------------------------------------------------------
+-- Projects and access credentials
 -- ---------------------------------------------------------------------------------------------
 
 CREATE TABLE projects (
     id                  INTEGER PRIMARY KEY,
+    public_id           TEXT    NOT NULL UNIQUE,
     project             TEXT    NOT NULL,
     -- Ed25519 key that can recover access; one key owns at most one project.
     recovery_public_key BLOB    NOT NULL UNIQUE CHECK (length(recovery_public_key) = 32),
-    -- Next BIP-32 child index to try; derivation indexes are never reused.
+    mode                TEXT    NOT NULL CHECK (mode IN ('bip32', 'create2')),
+    -- Indexes are never reused, so every address the project ever had is below this.
     next_address_index  INTEGER NOT NULL DEFAULT 0
                         CHECK (next_address_index BETWEEN 0 AND 2147483648),
+    next_paid_sequence  INTEGER NOT NULL DEFAULT 1,
+    -- Unpaid addresses still watched (state 0), and permanent ones (state 2).
+    unpaid              INTEGER NOT NULL DEFAULT 0 CHECK (unpaid >= 0),
+    permanent           INTEGER NOT NULL DEFAULT 0 CHECK (permanent >= 0),
     created_at          INTEGER NOT NULL
 );
 
@@ -30,6 +67,26 @@ CREATE TABLE watch_roots (
     -- Canonical identity of the extended key, so one root cannot back two projects.
     root_identity TEXT    NOT NULL UNIQUE
 );
+
+CREATE TABLE create2_projects (
+    project_id INTEGER PRIMARY KEY REFERENCES projects (id),
+    namespace  BLOB    NOT NULL UNIQUE CHECK (length(namespace) = 32),
+    merchant   BLOB    NOT NULL CHECK (length(merchant) = 20)
+);
+
+-- The terms of index i on a chain are those of the range with the highest from_index <= i.
+CREATE TABLE create2_terms (
+    project_id     INTEGER NOT NULL REFERENCES projects (id),
+    chain_id       INTEGER NOT NULL REFERENCES chain_state (id),
+    from_index     INTEGER NOT NULL,
+    factory        BLOB    NOT NULL CHECK (length(factory) = 20),
+    init_code_hash BLOB    NOT NULL CHECK (length(init_code_hash) = 32),
+    merchant       BLOB    NOT NULL CHECK (length(merchant) = 20),
+    fee_recipient  BLOB    CHECK (length(fee_recipient) = 20),
+    fee_bps        INTEGER NOT NULL CHECK (fee_bps BETWEEN 0 AND 500),
+    CHECK ((fee_bps = 0) = (fee_recipient IS NULL)),
+    PRIMARY KEY (project_id, chain_id, from_index)
+) WITHOUT ROWID;
 
 CREATE TABLE access (
     id               TEXT    PRIMARY KEY,
@@ -46,38 +103,76 @@ CREATE INDEX access_live ON access (project_id, created_at, id) WHERE revoked_at
 -- (prune) Revoked credentials are deleted after a retention period.
 CREATE INDEX access_revoked ON access (revoked_at) WHERE revoked_at IS NOT NULL;
 
+-- One-time invitation codes that were spent.
+CREATE TABLE used_invites (
+    code_hash  BLOB    PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects (id),
+    used_at    INTEGER NOT NULL
+) WITHOUT ROWID;
+
 -- ---------------------------------------------------------------------------------------------
--- References: one unique address per reference
+-- Address records
 -- ---------------------------------------------------------------------------------------------
 
-CREATE TABLE receive_mappings (
-    id                 INTEGER PRIMARY KEY,
-    project_id         INTEGER NOT NULL REFERENCES projects (id),
-    reference          TEXT    NOT NULL,
-    address_index      INTEGER NOT NULL CHECK (address_index BETWEEN 0 AND 2147483647),
-    -- Lowercase 0x-prefixed address derived at address_index.
-    address            TEXT    NOT NULL,
-    -- Position among the project's references that received a confirmed payment (1, 2, ...).
-    confirmed_sequence INTEGER,
-    created_at         INTEGER NOT NULL,
-    UNIQUE (project_id, reference),
-    -- Also the order of `paths?scope=all` (address_index + 1 is the allocation sequence).
-    UNIQUE (project_id, address_index)
+-- The address itself is not stored: it follows from the index and the project's public keys.
+CREATE TABLE addresses (
+    id             INTEGER PRIMARY KEY,
+    project_id     INTEGER NOT NULL REFERENCES projects (id),
+    address_index  INTEGER NOT NULL CHECK (address_index BETWEEN 0 AND 2147483647),
+    reference      TEXT    NOT NULL,
+    -- 0 unpaid, 1 unpaid and expired (awaiting deletion), 2 permanent.
+    state          INTEGER NOT NULL DEFAULT 0 CHECK (state IN (0, 1, 2)),
+    watch_until    INTEGER,
+    -- Transfer rows of this record; it is not deleted while there are any.
+    open_transfers INTEGER NOT NULL DEFAULT 0 CHECK (open_transfers >= 0),
+    CHECK ((state = 2) = (watch_until IS NULL)),
+    UNIQUE (project_id, reference)
 );
--- The scanner's per-block lookup: which references own this address?
-CREATE INDEX mapping_address ON receive_mappings (address);
--- Order of `paths?scope=confirmed`. Partial: unpaid references (the vast majority) are not indexed.
-CREATE UNIQUE INDEX mapping_confirmed ON receive_mappings (project_id, confirmed_sequence)
-    WHERE confirmed_sequence IS NOT NULL;
+-- (prune) Records to expire.
+CREATE INDEX address_active ON addresses (watch_until) WHERE state = 0;
+-- (prune) Records to delete. Rows blocked by a transfer are not in it, so they cannot starve it.
+CREATE INDEX address_expired ON addresses (watch_until) WHERE state = 1 AND open_transfers = 0;
 
--- The identity of a reference and its address never changes.
-CREATE TRIGGER immutable_project BEFORE UPDATE OF project, recovery_public_key ON projects
+-- Every distinct address of every record: the scanner's lookup. Deleting a record derives its
+-- addresses again instead of keeping a second index.
+CREATE TABLE watched (
+    address   BLOB    PRIMARY KEY CHECK (length(address) = 20),
+    record_id INTEGER NOT NULL
+) WITHOUT ROWID;
+
+-- Where a project was paid: one row per (index, chain), in the order it happened.
+CREATE TABLE paid_addresses (
+    project_id    INTEGER NOT NULL REFERENCES projects (id),
+    seq           INTEGER NOT NULL,
+    chain_id      INTEGER NOT NULL REFERENCES chain_state (id),
+    address_index INTEGER NOT NULL,
+    PRIMARY KEY (project_id, seq),
+    UNIQUE (project_id, address_index, chain_id)
+) WITHOUT ROWID;
+
+-- One row, changed in the transaction that changes the rows it counts.
+CREATE TABLE server_counters (
+    id        INTEGER PRIMARY KEY CHECK (id = 1),
+    -- Unpaid records, expired ones included.
+    unpaid    INTEGER NOT NULL CHECK (unpaid >= 0),
+    expired   INTEGER NOT NULL CHECK (expired >= 0),
+    permanent INTEGER NOT NULL CHECK (permanent >= 0)
+);
+INSERT INTO server_counters (id, unpaid, expired, permanent) VALUES (1, 0, 0, 0);
+
+CREATE TRIGGER immutable_project
+    BEFORE UPDATE OF public_id, project, recovery_public_key, mode ON projects
 BEGIN SELECT RAISE(ABORT, 'immutable_project'); END;
+CREATE TRIGGER immutable_create2_project BEFORE UPDATE ON create2_projects
+BEGIN SELECT RAISE(ABORT, 'immutable_create2_project'); END;
+CREATE TRIGGER immutable_terms BEFORE UPDATE ON create2_terms
+BEGIN SELECT RAISE(ABORT, 'immutable_terms'); END;
+CREATE TRIGGER permanent_terms BEFORE DELETE ON create2_terms
+BEGIN SELECT RAISE(ABORT, 'immutable_terms'); END;
 CREATE TRIGGER immutable_permissions BEFORE UPDATE OF permissions_json, project_id, secret_hash ON access
 BEGIN SELECT RAISE(ABORT, 'immutable_access'); END;
-CREATE TRIGGER immutable_mapping
-    BEFORE UPDATE OF project_id, reference, address_index, address ON receive_mappings
-BEGIN SELECT RAISE(ABORT, 'immutable_mapping'); END;
+CREATE TRIGGER immutable_address BEFORE UPDATE OF project_id, address_index, reference ON addresses
+BEGIN SELECT RAISE(ABORT, 'immutable_address'); END;
 
 -- ---------------------------------------------------------------------------------------------
 -- Short-lived public flows and abuse controls (all pruned by expiry)
@@ -116,45 +211,15 @@ CREATE TABLE altcha_replay (
 );
 CREATE INDEX altcha_expiry ON altcha_replay (expires_at); -- (prune)
 
--- Fixed-window request counters; `identity` is a hash, never an address or token.
-CREATE TABLE rate_limits (
-    identity   BLOB    NOT NULL,
-    bucket     TEXT    NOT NULL,
-    window     INTEGER NOT NULL,
-    count      INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL,
-    PRIMARY KEY (identity, bucket, window)
-);
-CREATE INDEX rate_limit_expiry ON rate_limits (expires_at); -- (prune)
-
 -- ---------------------------------------------------------------------------------------------
--- Scanning
+-- Transfers
 -- ---------------------------------------------------------------------------------------------
-
-CREATE TABLE chain_state (
-    chain       TEXT    PRIMARY KEY,
-    -- First block not scanned yet.
-    next_height INTEGER NOT NULL,
-    healthy     INTEGER NOT NULL DEFAULT 0 CHECK (healthy IN (0, 1)),
-    -- Highest block whose confirmed movements are applied to `holdings` (it trails the scan by
-    -- the chain's confirmation depth). Advanced in the transaction that applies them.
-    holdings_height INTEGER NOT NULL DEFAULT -1
-);
-
--- Hashes of recently scanned blocks, to detect reorgs; only the newest ones are kept.
-CREATE TABLE chain_blocks (
-    chain       TEXT    NOT NULL REFERENCES chain_state (chain),
-    height      INTEGER NOT NULL,
-    hash        TEXT    NOT NULL,
-    parent_hash TEXT    NOT NULL,
-    PRIMARY KEY (chain, height)
-);
 
 CREATE TABLE transfers (
     id             TEXT    PRIMARY KEY,
     project_id     INTEGER NOT NULL REFERENCES projects (id),
-    mapping_id     INTEGER NOT NULL REFERENCES receive_mappings (id),
-    chain          TEXT    NOT NULL,
+    record_id      INTEGER NOT NULL REFERENCES addresses (id),
+    chain_id       INTEGER NOT NULL REFERENCES chain_state (id),
     asset          TEXT    NOT NULL,
     -- Receiving address and payer (ERC-20 Transfer topic 1, or the transaction's `from`).
     address        TEXT    NOT NULL,
@@ -166,12 +231,15 @@ CREATE TABLE transfers (
     state          TEXT    NOT NULL CHECK (state IN ('seen', 'confirmed', 'orphaned')),
     block_height   INTEGER NOT NULL,
     block_hash     TEXT    NOT NULL,
-    UNIQUE (project_id, chain, transaction_id, event_index, asset, address)
+    block_time     INTEGER NOT NULL,
+    orphaned_at    INTEGER,
+    CHECK ((state = 'orphaned') = (orphaned_at IS NOT NULL)),
+    UNIQUE (project_id, chain_id, transaction_id, event_index, asset, address)
 );
--- The scanner's per-block "which transfers are unconfirmed / confirmed above a height" queries.
-CREATE INDEX transfer_scan ON transfers (chain, state, block_height);
--- A reference's transfers, in listing order.
-CREATE INDEX transfer_mapping ON transfers (project_id, mapping_id, block_height, id);
+-- Confirmation, rewind and (prune): unconfirmed, confirmed and orphaned rows by height.
+CREATE INDEX transfer_scan ON transfers (chain_id, state, block_height);
+-- Foreign-key lookups when an address record is deleted.
+CREATE INDEX transfer_record ON transfers (record_id);
 
 -- One row per state change of a transfer (seen -> orphaned -> seen -> confirmed ...).
 CREATE TABLE transfer_events (
@@ -186,64 +254,6 @@ CREATE INDEX transfer_event_transfer ON transfer_events (transfer_id);
 CREATE INDEX transfer_event_age ON transfer_events (created_at); -- (prune)
 
 -- ---------------------------------------------------------------------------------------------
--- Holdings: what the watched addresses hold, from confirmed movements only
--- ---------------------------------------------------------------------------------------------
-
--- Outgoing movements from a watched address, recorded in the block pass that sees them and
--- applied to `holdings` once the block is `confirmations` deep (the same moment incoming
--- transfers are). Rows stay for the newest blocks only (pruned with `chain_blocks`), so a reorg
--- below the applied height can be detected.
-CREATE TABLE movements (
-    id             INTEGER PRIMARY KEY,
-    chain          TEXT    NOT NULL,
-    block_height   INTEGER NOT NULL,
-    mapping_id     INTEGER NOT NULL REFERENCES receive_mappings (id),
-    asset          TEXT    NOT NULL,
-    transaction_id TEXT    NOT NULL,
-    -- Log index for tokens, -1 for a native transaction (value plus fee).
-    event_index    INTEGER NOT NULL,
-    -- Decimal string, like every amount.
-    amount         TEXT    NOT NULL,
-    UNIQUE (chain, transaction_id, event_index, asset, mapping_id)
-);
--- Applying (heights above `holdings_height`), reorg checks and pruning all walk heights.
-CREATE INDEX movement_height ON movements (chain, block_height);
-
--- One row per (address, asset) a confirmed movement touched. The balance is a 32-byte big-endian
--- blob (a uint256 at most; larger sums saturate and are flagged approximate): memcmp order of
--- equal-length blobs is numeric order, so the index below sorts by balance without parsing.
--- A decimal string would sort as text; two integer columns cannot hold 256 bits.
-CREATE TABLE holdings (
-    mapping_id    INTEGER NOT NULL REFERENCES receive_mappings (id),
-    asset         TEXT    NOT NULL,
-    -- Copied from the mapping (immutable) so the ranking index covers the listing's keys.
-    project_id    INTEGER NOT NULL,
-    address_index INTEGER NOT NULL,
-    balance       BLOB    NOT NULL CHECK (length(balance) = 32),
-    -- The balance was clamped at zero or saturated: it may be lower than the truth.
-    approximate   INTEGER NOT NULL DEFAULT 0 CHECK (approximate IN (0, 1)),
-    -- JSON array of the last distinct payers (at most 8), most recent first.
-    payers_json   TEXT    NOT NULL DEFAULT '[]',
-    PRIMARY KEY (mapping_id, asset)
-) WITHOUT ROWID;
--- Addresses with funds, largest first: scanned backwards for `ORDER BY balance DESC,
--- address_index DESC`, keyset-paged by (balance, address_index). Empty addresses are not indexed.
-CREATE INDEX holding_rank ON holdings (project_id, asset, balance, address_index)
-    WHERE balance > zeroblob(32);
-
--- The per-asset aggregate of `holdings`, maintained with it, so totals are O(assets).
-CREATE TABLE holding_totals (
-    project_id INTEGER NOT NULL REFERENCES projects (id),
-    asset      TEXT    NOT NULL,
-    chain      TEXT    NOT NULL,
-    -- Decimal string: sum of the balances.
-    total      TEXT    NOT NULL,
-    -- Addresses with a positive balance.
-    addresses  INTEGER NOT NULL CHECK (addresses >= 0),
-    PRIMARY KEY (project_id, asset)
-) WITHOUT ROWID;
-
--- ---------------------------------------------------------------------------------------------
 -- Webhooks
 -- ---------------------------------------------------------------------------------------------
 
@@ -254,41 +264,52 @@ CREATE TABLE webhooks (
     events_json       TEXT    NOT NULL,
     secret_ciphertext TEXT    NOT NULL,
     created_at        INTEGER NOT NULL,
-    -- Delivery schedule of the receiver as a whole: NULL while nothing is queued, otherwise the
-    -- time the next attempt is due. Failures push it back for every queued delivery at once.
+    -- When the worker should look at this receiver next: the earliest due delivery, but not
+    -- before `paused_until`. NULL while nothing is queued.
     next_attempt_at   INTEGER,
-    -- Consecutive failed attempts; drives the back-off and resets on success.
-    failures          INTEGER NOT NULL DEFAULT 0
+    -- Different deliveries that found the receiver unavailable since the last success.
+    failures          INTEGER NOT NULL DEFAULT 0,
+    paused_until      INTEGER,
+    last_failed       INTEGER
 );
 CREATE INDEX webhook_project ON webhooks (project_id);
 -- The delivery worker's "which receivers are due" query. Idle receivers are not indexed.
 CREATE INDEX webhook_due ON webhooks (next_attempt_at) WHERE next_attempt_at IS NOT NULL;
 
--- One row per (receiver, event). A receiver's deliveries are sent strictly in `id` order, one at
--- a time, so every transfer's events arrive in the order they happened.
+-- One row per (receiver, event). Deliveries of one transfer to one receiver are sent in `id`
+-- order: only the oldest unfinished one of such a pair has `next_attempt_at`.
 CREATE TABLE webhook_deliveries (
-    id          INTEGER PRIMARY KEY,
-    webhook_id  TEXT    NOT NULL REFERENCES webhooks (id) ON DELETE CASCADE,
-    event_id    TEXT    NOT NULL REFERENCES transfer_events (id),
+    id              INTEGER PRIMARY KEY,
+    webhook_id      TEXT    NOT NULL REFERENCES webhooks (id) ON DELETE CASCADE,
+    event_id        TEXT    NOT NULL REFERENCES transfer_events (id),
     -- Denormalised from the event so retraction and ordering queries need no join.
-    transfer_id TEXT    NOT NULL,
-    event       TEXT    NOT NULL CHECK (event IN ('seen', 'confirmed', 'orphaned')),
-    attempts    INTEGER NOT NULL DEFAULT 0,
-    created_at  INTEGER NOT NULL,
+    transfer_id     TEXT    NOT NULL,
+    event           TEXT    NOT NULL CHECK (event IN ('seen', 'confirmed', 'orphaned')),
+    -- Counted before the request is sent: a crash still means "may have been received".
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    attempted_at    INTEGER,
+    -- The last failure was the receiver being unavailable rather than refusing this event.
+    unavailable     INTEGER NOT NULL DEFAULT 0 CHECK (unavailable IN (0, 1)),
+    -- The time the event was created; a delivery expires a fixed time after it.
+    created_at      INTEGER NOT NULL,
+    next_attempt_at INTEGER,
     -- Delivered (2xx). A delivery is finished once sent_at or failed_at is set.
-    sent_at     INTEGER,
-    -- Given up: too many attempts, too old, or unreadable. It no longer blocks later deliveries.
-    failed_at   INTEGER,
-    last_status INTEGER,
+    sent_at         INTEGER,
+    -- Given up: too old, or unreadable. It no longer blocks later deliveries.
+    failed_at       INTEGER,
+    last_status     INTEGER,
     UNIQUE (webhook_id, event_id)
 );
--- The head of a receiver's queue (lowest id still pending).
-CREATE INDEX delivery_pending ON webhook_deliveries (webhook_id, id)
-    WHERE sent_at IS NULL AND failed_at IS NULL;
--- "Which receivers were told about this transfer?" when it is orphaned.
+-- A receiver's due deliveries, least recently tried first.
+CREATE INDEX delivery_due ON webhook_deliveries (webhook_id, next_attempt_at, id)
+    WHERE next_attempt_at IS NOT NULL;
+-- Ordering within (receiver, transfer), retraction and cleanup of a transfer.
 CREATE INDEX delivery_transfer ON webhook_deliveries (transfer_id, webhook_id, id);
--- (prune) Age-out of finished rows and abandonment of rows pending for too long.
-CREATE INDEX delivery_age ON webhook_deliveries (created_at);
+-- (prune) Finished rows that aged out, and pending rows that expired.
+CREATE INDEX delivery_finished ON webhook_deliveries (created_at)
+    WHERE sent_at IS NOT NULL OR failed_at IS NOT NULL;
+CREATE INDEX delivery_pending ON webhook_deliveries (created_at)
+    WHERE sent_at IS NULL AND failed_at IS NULL;
 -- Foreign-key lookups when an old event is deleted.
 CREATE INDEX delivery_event ON webhook_deliveries (event_id);
 

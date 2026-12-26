@@ -1,35 +1,37 @@
+---
+title: Architecture and security
+description: 'How Payroof works inside: address lifecycle, reorgs, delivery, storage and what it can never do.'
+---
+
 # Architecture and security
 
 Payroof holds **public derivation material only**: it can derive and watch a
 merchant's addresses, but it never sees a key that can spend from them.
 
 ```text
-Wallet  -- project + recovery public key + watch root --> Payroof
+Wallet  -- project + recovery public key + watch root or deposit terms --> Payroof
 App     -- pairing request --> Wallet approves explicitly --> one-time access credential
-App     -- reference (e.g. an order) --> Payroof --> one derived address on every chain
+App     -- reference (e.g. an order) --> Payroof --> one address per chain
 Payroof -- seen / confirmed / orphaned (HMAC-signed) --> app webhook
-Wallet  <-- new payment addresses and received payments -- Payroof
-Wallet  <-- balance per asset and the addresses that hold funds (holdings) -- Payroof
+Wallet  <-- the addresses that were paid -- Payroof
 ```
 
 ## Design
 
-- **Watch-only**: BIP-32 public watch roots; every reference maps to a deterministic
-  address the merchant's Wallet can verify and spend from.
-- **Multichain scanning**: exactly the native coins and ERC-20 tokens configured for
-  each `eip155` chain, with confirmation depths, reorg handling and durable state.
-- **Signed webhooks**: `seen`, `confirmed` and `orphaned` events with the transfer, address and
-  amount; HMAC-signed, retried, SSRF-safe (HTTPS, public DNS, pinned). See the
-  [webhook section](http-api.md#webhooks).
-- **Holdings index**: the scanner also records what leaves the watched addresses and keeps
-  a confirmed balance per address and a total per asset, so a wallet with millions of
-  addresses lists the ones that hold funds ([holdings](http-api.md#holdings)).
-- **Scoped access**: per-project revocable credentials with five permissions
-  (`references`, `paths`, `webhooks`, `access`, `holdings`), delegated only through an explicit
+- **Watch-only**: a BIP-32 public key, or CREATE2 terms ([contracts](contracts.md)). The
+  Wallet computes every address itself and can check what Payroof says.
+- **Not an archive**: Payroof hands out an address, watches it and reports payments. What can
+  no longer matter is deleted; the shop keeps its history and the chain is the final truth.
+- **Multichain scanning**: exactly the native coins and ERC-20 tokens configured for each
+  `eip155` chain, with confirmation depths, reorg handling and durable state.
+- **Signed webhooks**: `seen`, `confirmed` and `orphaned`; HMAC-signed, retried, SSRF-safe
+  (HTTPS, public DNS, pinned). See the [webhook section](webhooks.md).
+- **Scoped access**: per-project revocable credentials with four permissions
+  (`references`, `addresses`, `webhooks`, `access`), delegated only through an explicit
   Wallet pairing.
 - **Recovery**: an Ed25519 recovery key, derived in the Wallet, restores access.
-- **Abuse resistance**: ALTCHA proof of work, rate and concurrency limits, bounded
-  bodies and request deadlines.
+- **Abuse resistance**: ALTCHA proof of work, quotas, a disk reserve, rate and concurrency
+  limits, bounded bodies and request deadlines.
 - **Small footprint**: one static binary and SQLite.
 
 ## Security notes
@@ -42,24 +44,35 @@ See also [Public errors and security](http-api.md#public-errors-and-security).
   and public DNS addresses; every attempt re-validates DNS and pins the connection.
 - Only explicitly configured trusted proxy CIDRs can supply the client IP.
 
-## Reference lifecycle
+## Address lifecycle
 
 ```text
- PUT /references/ORDER-42                       scanner                          webhook
- ------------------------                       -------                          -------
- next index -> derive address  ---->  receive_mappings (indexed by address)
-                                              |
-        payer sends funds                     v
-              |                   block N: payment to a watched address
-              +------------------>  transfer ................ state: seen   --> `seen`
-                                              |
-                       N + confirmations - 1 blocks later
-                                              v
-                                       state: confirmed ...................--> `confirmed`
-                                    (the reference gets its place in /paths)
+ PUT /references/ORDER-42
+   new index -> record (watch_until = now + unpaid_watch_days) + watched address(es)
+        |
+        |  confirmed transfer >= retain_minimum            watch_until passes
+        +------------------------> permanent               v
+        |                          (listed in /addresses)  expired: quota freed, still watched,
+        |                                                  a PUT brings it back
+        |                                                  |
+        |   every chain has a final block later than watch_until,
+        |   and no transfer row of the record is left      v
+        +------------------------------------------------ deleted; the same reference
+                                                          gets a new index
 ```
 
-## Transfer states
+Deletion waits for the slowest configured chain: a payment made in time on a lagging chain is
+still found. The address itself is not stored in the record: it follows from the index and the
+project's public keys. `watched` maps each distinct address to its record, and deleting a
+record derives its addresses again, which is smaller than a second index.
+
+## Chain start-up
+
+Before a chain is scanned: its start height is saved (only then is it offered in `PUT`), the
+deposit factory is verified on chain, and every existing record is watched on it, in batches
+that resume after a restart.
+
+## Transfers
 
 ```text
                  reorg removes the block
@@ -73,81 +86,54 @@ See also [Public errors and security](http-api.md#public-errors-and-security).
               +------------------------------+
 ```
 
-Each arrow is one event row and one webhook delivery per subscribed receiver. A confirmed
-transfer is final: a reorg that reaches one stops the scanner (`/readyz` fails) for operator
-review instead of rewriting history.
-
-## Holdings
-
-```text
- block pass (one SQLite transaction)                      HTTP (permission `holdings`)
- -----------------------------------                      ----------------------------
- payment to a watched address  --> transfers (seen)
- token Transfer / native tx FROM
- a watched address (+ receipt
- for gas, only for such txs)   --> movements (outgoing)
-        |
-        |  block is `confirmations` deep: in the SAME transaction, in block order
-        v
- transfer -> confirmed, movement -> applied:  holdings (balance per address+asset, payers)
-                                              holding_totals (sum + count per asset)
-                                              chain_state.holdings_height  --> /holdings
-                                              index holding_rank           --> /holdings/{asset}/addresses
-```
-
-Only confirmed movements change a balance, and each is applied exactly once, in the transaction
-that also advances the checkpoint, so a crash replays the block and a reorg that has not reached
-the confirmation depth never touches a balance (unapplied movements are simply dropped).
-A reorg that reaches an applied movement stops the scanner for operator review, like a
-confirmed transfer. The destination and sender lookups of a window are one indexed query
-each, receipts are fetched only for transactions to or from a watched address, and applying
-costs a few statements per movement of a watched address: nothing grows with the number of
-addresses. A balance is a 32-byte big-endian blob, so the ranking index sorts numerically with
-no parsing; the per-asset total is updated by the delta of each applied row, so reading
-it never sums rows. Spending beyond the balance clamps to zero and flags the row `approximate`.
+Each arrow is one event and one delivery per subscribed receiver. A confirmed transfer is
+final: a reorg that reaches one stops the scanner (`/readyz` fails) for operator review. A row
+is deleted once no reorg can reach its block and no delivery of it is owed. Native coins that a
+contract sends (internal transfers) are not seen.
 
 ## Webhook delivery
 
 ```text
- scanner commit (one SQLite transaction)          delivery worker (every second)
- ---------------------------------------          ------------------------------
- transfer + event + one delivery per  --queue-->  receivers due, earliest first (<= 32)
- subscribed receiver; `orphaned` only             per receiver, <= 10 per tick, in order:
- for receivers with a live `seen`                   head of the queue --> POST (signed)
-                                                      2xx   -> delivered, next one
-                                                      else  -> receiver backs off
-                                                               10 s, 20 s ... 48 min (+ jitter)
-                                                      20 failures or 14 days -> given up,
-                                                               the queue moves on
+ scanner commit (one SQLite transaction)        delivery worker (every second)
+ ---------------------------------------        ------------------------------
+ transfer + event + one delivery per            receivers due, earliest first (<= 32)
+ subscribed receiver; `orphaned` only           per receiver, <= 10 per tick:
+ for receivers that may know the `seen`           2xx          -> delivered, next one
+                                                  refused      -> this transfer backs off
+                                                  unavailable  -> the receiver pauses and is
+                                                                  probed with another event
+                                                  14 days      -> given up
 ```
 
-A receiver's deliveries are strictly ordered and sent one at a time, so a transfer's events
-reach it in the order they happened. The schedule lives on the receiver (`webhooks.next_attempt_at`),
-so a dead receiver with a million queued deliveries costs one attempt per back-off period and
-cannot delay anyone else; an idle receiver is not indexed at all.
+Events of one transfer reach a receiver in the order they happened: only the oldest unfinished
+one is ever due. The schedule lives on the receiver, so a dead receiver with a deep queue costs
+one attempt per pause, and an idle one is not indexed at all.
 
-## Scaling and retention
+## Limits and storage
 
-Every per-block, per-request and per-tick query is served by an index and does bounded work
-(`tests/query_plans.rs` asserts the plans). Per block the scanner does one lookup of the
-window's destination addresses through an index on `receive_mappings(address)` (a million
-unpaid references cost nothing extra), one indexed range read for unconfirmed transfers and
-one insert; the confirmation order index and the per-address index are the only ones that grow
-with references, and the confirmation index holds paid references only. Expired and finished
-rows are deleted by a maintenance worker (see [Retention](configuration.md#retention)).
-SQLite runs in WAL mode with `synchronous=NORMAL`, a bounded connection pool and page cache,
-incremental auto-vacuum and a size-limited WAL; see [`src/db.rs`](../src/db.rs).
+Rate limits are counted in memory, so no request writes to the database to be counted. Quotas
+are kept in counters that change in the same transaction as the rows they count. A full disk
+fails a whole transaction: the scanner does not advance and `PUT` returns no address.
+
+Every per-block, per-request, per-tick and cleanup query is served by an index and does bounded
+work (`tests/query_plans.rs`). Per block the scanner looks up all recipients of a window with
+one query on `watched`. SQLite runs in WAL mode with `synchronous=FULL`, a bounded pool and
+page cache, incremental auto-vacuum and a size-limited WAL; see [`src/db.rs`](../src/db.rs).
 
 ## Source layout
 
 | Path | Contents |
 |---|---|
+| `src/config` | the configuration file and its validation |
 | `src/domain` | identifiers, assets, watch roots, access permissions |
-| `src/crypto` | BIP-32 derivation, cursors, recovery message, webhook signing |
+| `src/crypto` | BIP-32 and CREATE2 derivation, cursors, recovery message, webhook signing |
+| `src/records` | address records: their keys and terms, watching, keeping, backfill |
 | `src/security` | rate limits, trusted proxies, secrets |
-| `src/http` | routes (`holdings` among them); `guard` is the middleware (limits, errors, headers), `health` the probes |
-| `src/scanner` | `window` (one scan step), `fetch` (RPC reads), `parse` (RPC decoding), `commit`, `holdings` (applying confirmed movements), `rewind`, `events`, `state`, `rpc` |
+| `src/http` | routes; `guard` is the middleware (limits, errors, headers), `health` the probes |
+| `src/scanner` | `start` (chain start-up), `window` (one scan step), `fetch`, `parse`, `commit`, `rewind`, `events`, `state`, `rpc` |
 | `src/delivery` | `queue` (what to send), `worker` (sending, back-off), `ssrf` (target guard) |
+| `src/maintenance` | `lifecycle` (expiry and deletion), `stats`, retention |
 | `src/workers` | scanner loop, delivery loop, maintenance loop, heartbeats |
-| `src/maintenance.rs` | retention |
+| `src/startup.rs`, `src/storage.rs` | database preparation, the disk reserve |
+| `contracts/` | the deposit contracts and the shared test vectors |
 | `migrations/0001_initial.sql` | the whole SQLite schema, commented |

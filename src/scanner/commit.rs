@@ -1,212 +1,246 @@
-//! Atomic commit of observed blocks: transfers, movements, events, deliveries, confirmations,
-//! holdings and the checkpoint.
-use super::{
-    events, holdings,
-    parse::{Incoming, Outgoing},
+//! Atomic commit of observed blocks: transfers, events, deliveries, confirmations and the
+//! checkpoint.
+use super::{events, parse::Incoming};
+use crate::{
+    App,
+    config::{Amount, Chain},
+    crypto::hex,
+    records::{self, Keys, Project},
+    security::secret::id,
 };
-use crate::{App, config::Chain, security::secret::id};
-use num_bigint::BigUint;
-use sqlx::Row;
+use sqlx::{Row, SqliteConnection};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 /// A block of the window, fully observed but not yet committed.
 pub(super) struct Observed {
     pub(super) height: i64,
     pub(super) hash: String,
     pub(super) parent: String,
+    pub(super) time: i64,
     pub(super) incoming: Vec<Incoming>,
-    /// Spending of watched addresses; applied to holdings once confirmed.
-    pub(super) outgoing: Vec<Outgoing>,
 }
 
-/// Records consecutive observed blocks in one database transaction.
-pub(super) async fn commit(app: &App, chain: &Chain, blocks: &[Observed]) -> anyhow::Result<()> {
-    let mut tx = crate::db::write(&app.db).await?;
-    for block in blocks {
-        for item in &block.incoming {
-            let owners = sqlx::query("SELECT id,project_id FROM receive_mappings WHERE address=?")
-                .bind(&item.address)
-                .fetch_all(&mut *tx)
-                .await?;
-            for owner in owners {
-                // A row comes back only when the transfer was inserted or revived from
-                // `orphaned`; re-observing a live transfer changes nothing, so `seen` is
-                // emitted once per real transition.
-                let changed: Option<String> = sqlx::query_scalar(
-                    "INSERT INTO transfers
-                     (id,project_id,mapping_id,chain,asset,address,sender,transaction_id,
-                      event_index,amount,state,block_height,block_hash)
-                     VALUES(?,?,?,?,?,?,?,?,?,?,'seen',?,?)
-                     ON CONFLICT(project_id,chain,transaction_id,event_index,asset,address)
-                     DO UPDATE SET state='seen',block_height=excluded.block_height,
-                                   block_hash=excluded.block_hash
-                     WHERE transfers.state='orphaned'
-                     RETURNING id",
-                )
-                .bind(id("tr_")?)
-                .bind(owner.get::<i64, _>("project_id"))
-                .bind(owner.get::<i64, _>("id"))
-                .bind(&chain.id)
+/// The transfer row of exactly this payment.
+const SAME_PAYMENT: &str = "SELECT id,state FROM transfers
+     WHERE project_id=? AND chain_id=? AND transaction_id=? AND event_index=? AND asset=?
+       AND address=?";
+/// An orphaned transfer mined again with another log index.
+const MOVED_PAYMENT: &str = "SELECT id FROM transfers
+     WHERE project_id=? AND chain_id=? AND transaction_id=? AND asset=? AND address=?
+       AND sender=? AND amount=? AND state='orphaned' ORDER BY event_index LIMIT 1";
+
+/// The record watched at an address that really is its address on this chain.
+struct Owner {
+    record: i64,
+    project: i64,
+}
+
+async fn owner(
+    db: &mut SqliteConnection,
+    projects: &mut HashMap<i64, Project>,
+    chain_id: i64,
+    address: &str,
+) -> anyhow::Result<Option<Owner>> {
+    let Some(bytes) = hex::address(address) else {
+        return Ok(None);
+    };
+    let Some(row) = sqlx::query(
+        "SELECT a.id,a.project_id,a.address_index,p.mode FROM watched w
+         JOIN addresses a ON a.id=w.record_id
+         JOIN projects p ON p.id=a.project_id WHERE w.address=?",
+    )
+    .bind(&bytes[..])
+    .fetch_optional(&mut *db)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let owner = Owner {
+        record: row.get("id"),
+        project: row.get("project_id"),
+    };
+    // Deposit addresses differ between chains: one that belongs to another chain is not ours here.
+    if row.get::<&str, _>("mode") == "create2" {
+        if let Entry::Vacant(entry) = projects.entry(owner.project) {
+            entry.insert(Project::load(db, owner.project).await?);
+        }
+        let project = &projects[&owner.project];
+        debug_assert!(matches!(project.keys, Keys::Create2 { .. }));
+        let index = u32::try_from(row.get::<i64, _>("address_index"))?;
+        if project.address(chain_id, index)? != Some(bytes) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(owner))
+}
+
+/// Inserts a payment or revives it from `orphaned`; re-observing a live transfer changes nothing,
+/// so `seen` is emitted once per real transition.
+async fn observe(
+    db: &mut SqliteConnection,
+    chain_id: i64,
+    owner: &Owner,
+    block: &Observed,
+    item: &Incoming,
+) -> anyhow::Result<()> {
+    let same = sqlx::query(SAME_PAYMENT)
+        .bind(owner.project)
+        .bind(chain_id)
+        .bind(&item.transaction)
+        .bind(item.index)
+        .bind(&item.asset)
+        .bind(&item.address)
+        .fetch_optional(&mut *db)
+        .await?;
+    let orphan: Option<String> = match same {
+        Some(row) if row.get::<&str, _>("state") == "orphaned" => Some(row.get("id")),
+        Some(_) => return Ok(()),
+        None => {
+            sqlx::query_scalar(MOVED_PAYMENT)
+                .bind(owner.project)
+                .bind(chain_id)
+                .bind(&item.transaction)
                 .bind(&item.asset)
                 .bind(&item.address)
                 .bind(&item.sender)
-                .bind(&item.transaction)
-                .bind(item.index)
                 .bind(&item.amount)
-                .bind(block.height)
-                .bind(&block.hash)
-                .fetch_optional(&mut *tx)
-                .await?;
-                if let Some(transfer) = changed {
-                    events::record(&mut tx, &transfer, "seen").await?;
-                }
-            }
+                .fetch_optional(&mut *db)
+                .await?
         }
-        for item in &block.outgoing {
-            let owners =
-                sqlx::query_scalar::<_, i64>("SELECT id FROM receive_mappings WHERE address=?")
-                    .bind(&item.address)
-                    .fetch_all(&mut *tx)
-                    .await?;
-            for mapping in owners {
-                sqlx::query(
-                    "INSERT INTO movements
-                     (chain,block_height,mapping_id,asset,transaction_id,event_index,amount)
-                     VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
-                )
-                .bind(&chain.id)
-                .bind(block.height)
-                .bind(mapping)
-                .bind(&item.asset)
-                .bind(&item.transaction)
-                .bind(item.index)
-                .bind(&item.amount)
-                .execute(&mut *tx)
-                .await?;
-            }
-        }
-        sqlx::query("INSERT INTO chain_blocks(chain,height,hash,parent_hash) VALUES(?,?,?,?)")
-            .bind(&chain.id)
-            .bind(block.height)
-            .bind(&block.hash)
-            .bind(&block.parent)
-            .execute(&mut *tx)
+    };
+    let transfer = if let Some(transfer) = orphan {
+        sqlx::query(
+            "UPDATE transfers SET state='seen',orphaned_at=NULL,event_index=?,sender=?,amount=?,
+                    block_height=?,block_hash=?,block_time=? WHERE id=?",
+        )
+        .bind(item.index)
+        .bind(&item.sender)
+        .bind(&item.amount)
+        .bind(block.height)
+        .bind(&block.hash)
+        .bind(block.time)
+        .bind(&transfer)
+        .execute(&mut *db)
+        .await?;
+        transfer
+    } else {
+        let transfer = id("tr_")?;
+        sqlx::query(
+            "INSERT INTO transfers
+             (id,project_id,record_id,chain_id,asset,address,sender,transaction_id,event_index,
+              amount,state,block_height,block_hash,block_time)
+             VALUES(?,?,?,?,?,?,?,?,?,?,'seen',?,?,?)",
+        )
+        .bind(&transfer)
+        .bind(owner.project)
+        .bind(owner.record)
+        .bind(chain_id)
+        .bind(&item.asset)
+        .bind(&item.address)
+        .bind(&item.sender)
+        .bind(&item.transaction)
+        .bind(item.index)
+        .bind(&item.amount)
+        .bind(block.height)
+        .bind(&block.hash)
+        .bind(block.time)
+        .execute(&mut *db)
+        .await?;
+        sqlx::query("UPDATE addresses SET open_transfers=open_transfers+1 WHERE id=?")
+            .bind(owner.record)
+            .execute(&mut *db)
             .await?;
-        confirm(&mut tx, chain, block.height).await?;
-    }
-    let newest = blocks.last().map_or(0, |b| b.height);
-    sqlx::query("UPDATE chain_state SET next_height=?,healthy=1 WHERE chain=?")
-        .bind(newest + 1)
-        .bind(&chain.id)
+        transfer
+    };
+    events::record(db, &transfer, "seen").await
+}
+
+/// Records consecutive observed blocks in one database transaction.
+pub(super) async fn commit(
+    app: &App,
+    chain: &Chain,
+    chain_id: i64,
+    blocks: &[Observed],
+) -> anyhow::Result<()> {
+    let Some(newest) = blocks.last().map(|b| b.height) else {
+        return Ok(());
+    };
+    let mut tx = crate::db::write(&app.db).await?;
+    let mut projects = HashMap::new();
+    for block in blocks {
+        for item in &block.incoming {
+            if let Some(owner) = owner(&mut tx, &mut projects, chain_id, &item.address).await? {
+                observe(&mut tx, chain_id, &owner, block, item).await?;
+            }
+        }
+        sqlx::query(
+            "INSERT INTO chain_blocks(chain_id,height,hash,parent_hash,time) VALUES(?,?,?,?,?)",
+        )
+        .bind(chain_id)
+        .bind(block.height)
+        .bind(&block.hash)
+        .bind(&block.parent)
+        .bind(block.time)
         .execute(&mut *tx)
         .await?;
-    let kept = super::KEPT_BLOCKS.max(i64::from(chain.confirmations));
+        confirm(&mut tx, chain, chain_id, block.height).await?;
+    }
+    sqlx::query("UPDATE chain_state SET next_height=?,healthy=1 WHERE id=?")
+        .bind(newest + 1)
+        .bind(chain_id)
+        .execute(&mut *tx)
+        .await?;
+    // The time of the newest final block: what every earlier payment is settled by. Only grows.
     sqlx::query(
-        "DELETE FROM chain_blocks WHERE rowid IN
-         (SELECT rowid FROM chain_blocks WHERE chain=? AND height<? ORDER BY height LIMIT ?)",
+        "UPDATE chain_state SET final_height=b.height,
+                final_time=MAX(COALESCE(final_time,0),b.time)
+         FROM (SELECT height,time FROM chain_blocks WHERE chain_id=?1 AND height=?2) AS b
+         WHERE id=?1 AND COALESCE(final_height,-1)<b.height",
     )
-    .bind(&chain.id)
-    .bind(newest + 1 - kept)
-    .bind(super::PRUNE_BATCH)
+    .bind(chain_id)
+    .bind(newest - i64::from(chain.confirmations) + 1)
     .execute(&mut *tx)
     .await?;
-    // Applied movements are kept only as long as a reorg could still reach them.
-    sqlx::query(
-        "DELETE FROM movements WHERE id IN
-         (SELECT id FROM movements WHERE chain=? AND block_height<? ORDER BY block_height LIMIT ?)",
-    )
-    .bind(&chain.id)
-    .bind(newest + 1 - kept)
-    .bind(super::PRUNE_BATCH)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query(super::PRUNE_BLOCKS)
+        .bind(chain_id)
+        .bind(newest + 1 - super::kept_blocks(chain))
+        .bind(super::PRUNE_BATCH)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }
 
-/// Confirms the transfers that have enough blocks on top of them once `scanned` is committed, and
-/// applies every movement of the same blocks to the holdings, in one pass of one transaction.
+/// Confirms the transfers that have enough blocks on top of them once `scanned` is committed.
 /// Finality is measured against the committed canonical scan height, never the unscanned RPC head.
 async fn confirm(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    db: &mut SqliteConnection,
     chain: &Chain,
+    chain_id: i64,
     scanned: i64,
 ) -> anyhow::Result<()> {
-    let final_height = scanned - i64::from(chain.confirmations) + 1;
     let mut confirmed = sqlx::query(
         "UPDATE transfers SET state='confirmed'
-         WHERE chain=? AND state='seen' AND block_height<=?
-         RETURNING id,mapping_id,block_height,asset,sender,amount",
+         WHERE chain_id=? AND state='seen' AND block_height<=?
+         RETURNING rowid,id,record_id,block_height,asset,amount",
     )
-    .bind(&chain.id)
-    .bind(final_height)
-    .fetch_all(&mut **tx)
+    .bind(chain_id)
+    .bind(scanned - i64::from(chain.confirmations) + 1)
+    .fetch_all(&mut *db)
     .await?;
-    // Deterministic order, so the confirmation sequence does not depend on row order.
-    confirmed.sort_by_cached_key(|r| (r.get::<i64, _>("block_height"), r.get::<String, _>("id")));
-    // Movements in the order they happened: by block, a block's credits before its debits (the
-    // order inside a block is unknown, and this one never invents a shortfall).
-    let mut movements = Vec::with_capacity(confirmed.len());
-    for transfer in &confirmed {
-        movements.push(holdings::Movement {
-            height: transfer.get("block_height"),
-            mapping: transfer.get("mapping_id"),
-            asset: transfer.get("asset"),
-            amount: parse_amount(transfer.get("amount"))?,
-            credit: Some(transfer.get("sender")),
-        });
-    }
-    let applied: i64 = sqlx::query_scalar("SELECT holdings_height FROM chain_state WHERE chain=?")
-        .bind(&chain.id)
-        .fetch_one(&mut **tx)
-        .await?;
-    if final_height > applied {
-        let spent = sqlx::query(
-            "SELECT block_height,mapping_id,asset,amount FROM movements
-             WHERE chain=? AND block_height>? AND block_height<=? ORDER BY block_height,id",
-        )
-        .bind(&chain.id)
-        .bind(applied)
-        .bind(final_height)
-        .fetch_all(&mut **tx)
-        .await?;
-        for movement in spent {
-            movements.push(holdings::Movement {
-                height: movement.get("block_height"),
-                mapping: movement.get("mapping_id"),
-                asset: movement.get("asset"),
-                amount: parse_amount(movement.get("amount"))?,
-                credit: None,
-            });
-        }
-        sqlx::query("UPDATE chain_state SET holdings_height=? WHERE chain=?")
-            .bind(final_height)
-            .bind(&chain.id)
-            .execute(&mut **tx)
-            .await?;
-    }
-    // Stable: equal keys keep the order above.
-    movements.sort_by_key(|m| (m.height, m.credit.is_none()));
-    for movement in &movements {
-        holdings::apply(tx, &chain.id, movement).await?;
-    }
+    // The address feed is in the order things happened: by block, then as observed.
+    confirmed.sort_by_key(|r| (r.get::<i64, _>("block_height"), r.get::<i64, _>("rowid")));
     for transfer in confirmed {
-        // A reference gets its place in the confirmation order with its first confirmed payment.
-        sqlx::query(
-            "UPDATE receive_mappings SET confirmed_sequence=
-               (SELECT COALESCE(MAX(confirmed_sequence),0)+1 FROM receive_mappings
-                WHERE project_id=(SELECT project_id FROM receive_mappings WHERE id=?1)
-                  AND confirmed_sequence IS NOT NULL)
-             WHERE id=?1 AND confirmed_sequence IS NULL",
-        )
-        .bind(transfer.get::<i64, _>("mapping_id"))
-        .execute(&mut **tx)
-        .await?;
-        events::record(tx, transfer.get("id"), "confirmed").await?;
+        let amount = Amount::parse(transfer.get("amount"))
+            .ok_or_else(|| anyhow::anyhow!("stored amount is not a number"))?;
+        let retained = chain
+            .asset(transfer.get("asset"))
+            .is_some_and(|a| amount.value() >= a.retain_minimum.value());
+        if retained {
+            records::keep(db, transfer.get("record_id"), chain_id).await?;
+        }
+        events::record(db, transfer.get("id"), "confirmed").await?;
     }
     Ok(())
-}
-
-fn parse_amount(amount: &str) -> anyhow::Result<BigUint> {
-    BigUint::parse_bytes(amount.as_bytes(), 10)
-        .ok_or_else(|| anyhow::anyhow!("stored amount is not a number"))
 }

@@ -8,7 +8,7 @@ const CATCH_UP_PAUSE: Duration = Duration::from_millis(50);
 /// Pause after an error that is not an RPC outage.
 const ERROR_PAUSE: Duration = Duration::from_secs(5);
 
-/// Scans one chain forever: initialise, then step, pausing between steps according to the outcome.
+/// Scans one chain forever: start up, then step, pausing between steps according to the outcome.
 pub(super) async fn run(app: App, chain: crate::config::Chain) {
     let rpc = match crate::scanner::rpc::Rpc::new(&chain) {
         Ok(rpc) => rpc,
@@ -19,28 +19,24 @@ pub(super) async fn run(app: App, chain: crate::config::Chain) {
     };
     let mut beat = Beat::new(format!("scanner:{}", chain.id));
     let mut last_error = String::new();
-    // The starting height may need the RPC; keep trying until it answers.
-    while let Err(error) = crate::scanner::init(&app, &chain, &rpc).await {
-        beat.beat(&app, false).await;
-        if last_error != error.to_string() {
-            last_error = error.to_string();
-            tracing::error!(chain=%chain.id, %error, "scanner start unavailable");
-        }
-        tokio::time::sleep(retry_pause(&rpc, &error)).await;
-    }
     let mut state = crate::scanner::ScanState::default();
     // None until the first step; then whether the last step succeeded.
     let mut ok: Option<bool> = None;
-    last_error.clear();
     loop {
-        let result = crate::scanner::scan(
-            &app,
-            &chain,
-            &rpc,
-            &mut state,
-            crate::scanner::MAX_BLOCKS_PER_STEP,
-        )
-        .await;
+        // Start-up comes before every step: a factory that could not be verified is retried.
+        let result = match crate::scanner::start(&app, &chain, &rpc, &mut state).await {
+            Ok(true) => crate::scanner::scan(
+                &app,
+                &chain,
+                &rpc,
+                &mut state,
+                crate::scanner::MAX_BLOCKS_PER_STEP,
+            )
+            .await
+            .map(Some),
+            Ok(false) => Ok(None),
+            Err(error) => Err(error),
+        };
         let pause = match &result {
             Ok(outcome) => {
                 beat.beat(&app, true).await;
@@ -49,7 +45,8 @@ pub(super) async fn run(app: App, chain: crate::config::Chain) {
                 }
                 ok = Some(true);
                 last_error.clear();
-                if outcome.behind {
+                // Backfilling (`None`) and catching up both continue at once.
+                if outcome.as_ref().is_none_or(|o| o.behind) {
                     CATCH_UP_PAUSE
                 } else {
                     chain.poll_interval()

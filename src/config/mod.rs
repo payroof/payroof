@@ -1,6 +1,15 @@
 //! The TOML configuration: chains, assets, limits and retention, validated when loaded.
+mod amount;
+mod limits;
+mod projects;
+
+pub use amount::Amount;
+pub use limits::{Addresses, Limits, Retention};
+pub use projects::{Create2, MAX_FEE_BPS, Project, Registration};
+
 use serde::Deserialize;
-use std::net::SocketAddr;
+use std::{collections::BTreeMap, net::SocketAddr};
+
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -13,135 +22,26 @@ pub struct Config {
     pub database: String,
     #[serde(default)]
     pub development: bool,
+    /// Who may create a project.
+    #[serde(default)]
+    pub registration: Registration,
+    /// SHA-256 (hex) of the one-time codes that `registration = "invite"` accepts.
+    #[serde(default)]
+    pub invite_hashes: Vec<String>,
     pub chains: Vec<Chain>,
+    #[serde(default)]
+    pub create2: Create2,
+    /// Per-project settings, keyed by the public project id.
+    #[serde(default)]
+    pub projects: BTreeMap<String, Project>,
+    #[serde(default)]
+    pub addresses: Addresses,
     #[serde(default)]
     pub limits: Limits,
     #[serde(default)]
     pub retention: Retention,
     #[serde(default)]
     pub trusted_proxies: Vec<crate::security::trusted_proxy::Cidr>,
-}
-#[derive(Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Limits {
-    pub project_per_minute: i64,
-    pub pairing_per_minute: i64,
-    pub recovery_per_minute: i64,
-    pub challenge_per_minute: i64,
-    pub public_per_day: i64,
-    pub reads_per_minute: i64,
-    pub mutations_per_minute: i64,
-    pub allocations_per_minute: i64,
-    pub paths_per_minute: i64,
-    pub general_body: usize,
-    pub pairing_body: usize,
-    pub project_body: usize,
-    pub concurrency: usize,
-    pub project_concurrency: usize,
-    pub pairing_concurrency: usize,
-    pub allocation_concurrency: usize,
-    pub pairing_capacity: i64,
-    pub path_page: u32,
-    pub rate_limit_entries: i64,
-}
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            project_per_minute: 3,
-            pairing_per_minute: 5,
-            recovery_per_minute: 5,
-            challenge_per_minute: 10,
-            public_per_day: 30,
-            reads_per_minute: 300,
-            mutations_per_minute: 30,
-            allocations_per_minute: 120,
-            paths_per_minute: 30,
-            general_body: 16384,
-            pairing_body: 2048,
-            project_body: 32768,
-            concurrency: 64,
-            project_concurrency: 8,
-            pairing_concurrency: 8,
-            allocation_concurrency: 32,
-            pairing_capacity: 10000,
-            path_page: 1000,
-            rate_limit_entries: 100000,
-        }
-    }
-}
-impl Limits {
-    pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            [
-                self.project_per_minute,
-                self.pairing_per_minute,
-                self.recovery_per_minute,
-                self.challenge_per_minute,
-                self.public_per_day,
-                self.reads_per_minute,
-                self.mutations_per_minute,
-                self.allocations_per_minute,
-                self.paths_per_minute,
-                self.pairing_capacity,
-                self.rate_limit_entries
-            ]
-            .iter()
-            .all(|v| *v > 0 && *v <= 1_000_000),
-            "invalid rate or capacity limit"
-        );
-        anyhow::ensure!(
-            [self.general_body, self.pairing_body, self.project_body]
-                .iter()
-                .all(|v| *v > 0 && *v <= 1_048_576)
-                && (1..=1024).contains(&self.concurrency)
-                && [
-                    self.project_concurrency,
-                    self.pairing_concurrency,
-                    self.allocation_concurrency
-                ]
-                .iter()
-                .all(|v| (1..=1024).contains(v))
-                && (1..=1000).contains(&self.path_page),
-            "invalid body/concurrency/page limit"
-        );
-        Ok(())
-    }
-}
-/// How long history is kept. Everything else the server stores is either small and permanent
-/// (projects, references, transfers) or expires on its own (pairings, challenges, counters).
-#[derive(Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Retention {
-    /// Days a webhook delivery and the event it carries are kept. A delivery still undelivered
-    /// after this long is given up, so a receiver that stays down cannot grow the queue forever.
-    pub delivery_days: i64,
-    /// Days a revoked access credential is kept before it is deleted.
-    pub revoked_access_days: i64,
-}
-impl Default for Retention {
-    fn default() -> Self {
-        Self {
-            delivery_days: 14,
-            revoked_access_days: 30,
-        }
-    }
-}
-impl Retention {
-    pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            [self.delivery_days, self.revoked_access_days]
-                .iter()
-                .all(|days| (1..=3650).contains(days)),
-            "invalid retention period"
-        );
-        Ok(())
-    }
-    pub fn delivery_seconds(&self) -> i64 {
-        self.delivery_days * 86_400
-    }
-    pub fn revoked_access_seconds(&self) -> i64 {
-        self.revoked_access_days * 86_400
-    }
 }
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -161,6 +61,8 @@ pub struct Chain {
     pub max_concurrency: Option<usize>,
     /// First block to scan. Omitted: the chain's head when Payroof first runs.
     pub start_height: Option<u64>,
+    /// The deposit factory of this chain; `create2` projects are offered the chain only with one.
+    pub create2_factory: Option<String>,
     pub assets: Vec<Asset>,
 }
 /// The RPC endpoints of a chain, in priority order. Accepts a string or a list.
@@ -206,6 +108,15 @@ pub fn default_poll_interval_ms(chain_id: &str) -> u64 {
     }
 }
 impl Chain {
+    /// The configured factory as bytes; [`Config::validate`] has checked its form.
+    pub fn factory(&self) -> Option<[u8; 20]> {
+        self.create2_factory
+            .as_deref()
+            .and_then(crate::crypto::hex::address)
+    }
+    pub fn asset(&self, id: &str) -> Option<&Asset> {
+        self.assets.iter().find(|a| a.id == id)
+    }
     pub fn max_concurrency(&self) -> usize {
         self.max_concurrency.unwrap_or(DEFAULT_MAX_CONCURRENCY)
     }
@@ -223,6 +134,8 @@ pub struct Asset {
     pub kind: String,
     pub symbol: String,
     pub decimals: u8,
+    /// A confirmed transfer of at least this much keeps its address for good.
+    pub retain_minimum: Amount,
 }
 /// An origin (scheme, host, port and nothing else), HTTPS unless in development.
 fn check_origin(raw: &str, development: bool) -> anyhow::Result<()> {
@@ -251,11 +164,20 @@ impl Config {
     }
     pub fn load(path: &str) -> anyhow::Result<Self> {
         let c: Self = toml::from_str(&std::fs::read_to_string(path)?)?;
+        c.validate()?;
+        Ok(c)
+    }
+    /// The rules a configuration must satisfy on its own; what depends on the database is
+    /// checked at startup.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        let c = self;
         for origin in std::iter::once(&c.origin).chain(&c.origin_aliases) {
             check_origin(origin, c.development)?;
         }
         c.limits.validate()?;
         c.retention.validate()?;
+        c.addresses.validate()?;
+        projects::validate(c)?;
         anyhow::ensure!(!c.chains.is_empty(), "configure at least one chain");
         let mut chains = std::collections::BTreeSet::new();
         for chain in &c.chains {
@@ -271,7 +193,9 @@ impl Config {
                         .is_none_or(|n| (1..=MAX_CONCURRENCY).contains(&n))
                     && chain.poll_interval_ms.is_none_or(|ms| (MIN_POLL_INTERVAL_MS
                         ..=MAX_POLL_INTERVAL_MS)
-                        .contains(&ms)),
+                        .contains(&ms))
+                    && (chain.create2_factory.is_none()
+                        || chain.factory().is_some_and(|f| f != [0; 20])),
                 "invalid chain config"
             );
             let id: u64 = chain
@@ -316,13 +240,14 @@ impl Config {
                         && crate::domain::asset::classify(&a.id)
                             == Some((chain.id.as_str(), a.kind.as_str()))
                         && a.decimals <= 36
-                        && a.symbol.len() <= 16,
+                        && a.symbol.len() <= 16
+                        && a.retain_minimum.is_positive(),
                     "invalid asset {}",
                     a.id
                 );
             }
         }
-        Ok(c)
+        Ok(())
     }
 }
 #[cfg(test)]
@@ -330,7 +255,7 @@ mod tests {
     use super::*;
     #[test]
     fn container_http_is_explicitly_development_only() {
-        let source = include_str!("../config/payroof.local.toml")
+        let source = include_str!("../../config/payroof.local.toml")
             .replace("127.0.0.1:8080\"", "0.0.0.0:8080\"")
             .replace("http://0.0.0.0:8080", "http://payroof:8080")
             .replace("http://127.0.0.1:8545", "http://anvil:8545");
@@ -350,7 +275,7 @@ mod tests {
     }
     #[test]
     fn the_deployment_example_is_valid_and_https_only() {
-        let source = include_str!("../config/payroof.example.toml");
+        let source = include_str!("../../config/payroof.example.toml");
         let path = std::env::temp_dir().join(format!(
             "payroof-example-{}.toml",
             crate::security::secret::id("test_").unwrap()
@@ -388,7 +313,7 @@ mod tests {
     }
     #[test]
     fn rpc_lists_and_poll_intervals_are_validated() {
-        let source = include_str!("../config/payroof.local.toml");
+        let source = include_str!("../../config/payroof.local.toml");
         let path = std::env::temp_dir().join(format!(
             "payroof-rpc-{}.toml",
             crate::security::secret::id("test_").unwrap()
@@ -439,7 +364,7 @@ mod tests {
             );
         }
         // Production still requires HTTPS for every listed endpoint.
-        let example = include_str!("../config/payroof.example.toml");
+        let example = include_str!("../../config/payroof.example.toml");
         std::fs::write(
             &path,
             example.replacen(
@@ -453,42 +378,8 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
     #[test]
-    fn limits_are_typed_and_bounded() {
-        assert!(Limits::default().validate().is_ok());
-        let l = Limits {
-            concurrency: 0,
-            ..Limits::default()
-        };
-        assert!(l.validate().is_err());
-        let l = Limits {
-            path_page: 1001,
-            ..Limits::default()
-        };
-        assert!(l.validate().is_err());
-        let l = Limits {
-            project_per_minute: -1,
-            ..Limits::default()
-        };
-        assert!(l.validate().is_err());
-        assert!(toml::from_str::<Limits>("unknown=1").is_err());
-        assert!(toml::from_str::<Limits>("pairing_body='huge'").is_err());
-    }
-    #[test]
-    fn retention_is_typed_and_bounded() {
-        assert!(Retention::default().validate().is_ok());
-        for bad in [
-            "delivery_days=0",
-            "revoked_access_days=3651",
-            "delivery_days=-1",
-        ] {
-            let retention: Retention = toml::from_str(bad).unwrap();
-            assert!(retention.validate().is_err(), "{bad}");
-        }
-        assert!(toml::from_str::<Retention>("unknown=1").is_err());
-    }
-    #[test]
     fn asset_kind_and_contract_must_match_canonical_identity() {
-        let source = include_str!("../config/payroof.local.toml");
+        let source = include_str!("../../config/payroof.local.toml");
         let path = std::env::temp_dir().join(format!(
             "payroof-assets-{}.toml",
             crate::security::secret::id("test_").unwrap()
@@ -510,5 +401,83 @@ mod tests {
         std::fs::write(&path, valid).unwrap();
         assert!(Config::load(path.to_str().unwrap()).is_ok());
         std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn retain_minimum_is_required_positive_and_a_uint256() {
+        let source = include_str!("../../config/payroof.local.toml");
+        let line = "retain_minimum = \"500000000000000\"";
+        assert!(source.contains(line));
+        let max = "115792089237316195423570985008687907853269984665640564039457584007913129639935";
+        let over = "115792089237316195423570985008687907853269984665640564039457584007913129639936";
+        for (value, ok) in [
+            ("retain_minimum = 1".to_string(), true),
+            (format!("retain_minimum = \"{max}\""), true),
+            (format!("retain_minimum = \"{over}\""), false),
+            ("retain_minimum = 0".into(), false),
+            ("retain_minimum = \"0\"".into(), false),
+            ("retain_minimum = -1".into(), false),
+            ("retain_minimum = 1.5".into(), false),
+            ("retain_minimum = \"1e6\"".into(), false),
+            ("retain_minimum = \"\"".into(), false),
+            (String::new(), false),
+        ] {
+            assert_eq!(parse(&source.replace(line, &value)), ok, "{value}");
+        }
+    }
+    fn parse(source: &str) -> bool {
+        toml::from_str::<Config>(source).is_ok_and(|c| c.validate().is_ok())
+    }
+    #[test]
+    fn fees_factories_and_registration_are_validated() {
+        let source = include_str!("../../config/payroof.local.toml");
+        let recipient = "fee_recipient = \"0x1111111111111111111111111111111111111111\"";
+        for (extra, ok) in [
+            ("[create2]\ndefault_fee_bps = 0".to_string(), true),
+            ("[create2]\ndefault_fee_bps = 100".into(), false),
+            (
+                format!("[create2]\n{recipient}\ndefault_fee_bps = 500"),
+                true,
+            ),
+            (
+                format!("[create2]\n{recipient}\ndefault_fee_bps = 501"),
+                false,
+            ),
+            (
+                "[create2]\nfee_recipient = \"0x0000000000000000000000000000000000000000\"".into(),
+                false,
+            ),
+            ("[create2]\nfee_recipient = \"0x11\"".into(), false),
+            (
+                "[projects.\"prj_a\"]\ntrusted = true\nunpaid_quota = 5".into(),
+                true,
+            ),
+            ("[projects.\"prj_a\"]\nfee_bps = 10".into(), false),
+            (
+                format!("[create2]\n{recipient}\n[projects.\"prj_a\"]\nfee_bps = 10"),
+                true,
+            ),
+            ("[projects.\"shop\"]\ntrusted = true".into(), false),
+            ("[projects.\"prj_a\"]\nunpaid_quota = 0".into(), false),
+            ("[addresses]\nreserved_percent = 100".into(), false),
+            ("[addresses]\nunpaid_watch_days = 0".into(), false),
+            ("[addresses]\nunknown = 1".into(), false),
+        ] {
+            assert_eq!(parse(&format!("{source}\n{extra}\n")), ok, "{extra}");
+        }
+        let with = |line: &str| parse(&format!("{line}\n{source}"));
+        assert!(with("registration = \"invite\""));
+        assert!(with("registration = \"closed\""));
+        assert!(!with("registration = \"other\""));
+        assert!(!with("invite_hashes = [\"abc\"]"));
+        assert!(with(&format!("invite_hashes = [\"{}\"]", "ab".repeat(32))));
+        let factory = |f: &str| {
+            parse(&source.replace(
+                "confirmations = 2",
+                &format!("confirmations = 2\ncreate2_factory = \"{f}\""),
+            ))
+        };
+        assert!(factory("0x955CA370e055519D50d935e5F79f32B3Eb54a895"));
+        assert!(!factory("0x0000000000000000000000000000000000000000"));
+        assert!(!factory("955CA370e055519D50d935e5F79f32B3Eb54a895"));
     }
 }

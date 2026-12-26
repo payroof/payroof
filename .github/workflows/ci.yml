@@ -24,6 +24,19 @@ jobs:
       - run: cargo test --locked --all-targets
       - run: cargo build --locked --release
       - run: du -h target/release/payroof | tee -a "$GITHUB_STEP_SUMMARY"
+  contracts:
+    name: contracts · fmt · test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
+        with:
+          version: v1.5.1
+      - run: forge fmt --check
+        working-directory: contracts
+      - run: forge test
+        working-directory: contracts
   docker:
     name: container image (${{ matrix.os }})
     strategy:

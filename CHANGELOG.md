@@ -3,6 +3,37 @@
 All notable changes to this project are documented in this file. The format is based
 on Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [0.7.0] - 2026-12-26
+
+### Breaking
+
+- The database is a new schema (one migration). A database of 0.6.x or older is not migrated: start with an empty one.
+- Payroof is no longer an archive. An unpaid address is deleted after `unpaid_watch_days` (default 7) from the last `PUT`, once every chain has moved past that time; the same reference then gets a new index and new addresses. A payment to a deleted address causes no webhook. Transfers are deleted when no reorg can reach them and no webhook is owed.
+- Removed routes: `.../paths`, `.../holdings`, `.../holdings/{asset}/addresses`, `.../references/{reference}/transfers`. Webhooks are the only source of payment events.
+- Permissions are `references`, `addresses`, `webhooks`, `access`. `paths` and `holdings` are gone.
+- `POST /v1/projects` takes `mode` (`bip32` or `create2`) and `watch_root` (one object) or `create2`. Project ids are `prj_...`. The project view changed: `mode`, `next_address_index`, `quota`, `retain_minimum` per asset.
+- `PUT` returns `index`, `watch_until` and one destination per chain; addresses may differ between chains.
+- Webhook payloads gained `index` and `block.time`. An event is retried for 14 days without an attempt limit; a refused event delays only its own transfer, and an unavailable receiver is paused (up to 1 hour).
+- Configuration: `retain_minimum` is required for every asset. `limits.paths_per_minute` and `limits.path_page` are gone.
+
+### Added
+
+- A documentation site, <https://payroof.github.io/payroof/>, with new guides for getting started and webhooks.
+- A new page at <https://payroof.top>, with its source in `site/`, and a prompt that lets an AI agent add payments to a project.
+- `create2` projects: every address is a deposit contract at a CREATE2 address, swept by the merchant, with an optional fee (`[create2]`, `create2_factory`). See `docs/contracts.md`. The contracts are not audited.
+- `GET /v1/projects/{project}/addresses`: the (chain, index) pairs that were paid, with a cursor for later synchronisation.
+- Quotas of unpaid addresses per project and server, a reserve for proven and trusted projects, `[projects."prj_..."]` settings, and `server_allocations_per_minute` and `address_reads_per_minute` limits.
+- `registration = "open" | "invite" | "closed"` and `payroof invite`.
+- A disk reserve (`min_free_bytes`, 507 `storage_low`); a full disk answers 507 `storage_full` and loses nothing.
+- Adding a chain or a first factory fills in the existing addresses, resumably.
+- `examples/loadtest.rs`, and contract tests in CI.
+
+### Changed
+
+- The example configuration lists new public RPC fallbacks, checked for full blocks, receipts and `Transfer` logs.
+- SQLite commits are synced to disk (`synchronous=FULL`), so a power cut cannot give one address to two orders.
+- Rate limits are counted in memory (per project, or per client address, IPv6 by /64) instead of in the database.
+
 ## [0.6.0] - 2026-12-21
 
 Breaking: the database schema is one clean migration (`migrations/0001_initial.sql`); a database created by 0.5.x is not migrated and must be recreated. Webhook delivery semantics changed (see Fixed and Changed).

@@ -36,17 +36,6 @@ pub(super) struct Incoming {
     pub(super) amount: String,
 }
 
-/// Spending of a watched address: a token `Transfer` out of it, or a native transaction it sent
-/// (value, if it succeeded, plus the fee).
-pub(super) struct Outgoing {
-    pub(super) address: String,
-    pub(super) asset: String,
-    pub(super) transaction: String,
-    /// Log index for tokens, -1 for a native transaction.
-    pub(super) index: i64,
-    pub(super) amount: String,
-}
-
 /// The transfer a log records, if it is a watched token's well-formed `Transfer`.
 pub(super) fn parse_log(
     log: &Value,

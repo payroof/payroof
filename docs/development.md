@@ -1,3 +1,8 @@
+---
+title: Development
+description: Build Payroof and run the checks that CI runs.
+---
+
 # Development
 
 Requires the Rust toolchain pinned in [`rust-toolchain.toml`](../rust-toolchain.toml).
@@ -19,9 +24,28 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 cargo build --locked --release
 docker build -t payroof:dev .
+(cd contracts && forge fmt --check && forge test)
 ```
 
-Tests cover the protocol, tenant isolation, replay, concurrent allocation, access
-revocation, limits, readiness, configured assets, reorgs, webhook ordering and fairness,
-retention (`tests/maintenance.rs`) and the query plans of every hot query
-(`tests/query_plans.rs`, which fails when an index stops being used).
+[Foundry](https://getfoundry.sh) is needed for the last line only; see [contracts](contracts.md).
+
+The tests cover the life of an address (`tests/lifecycle.rs`), deposit contracts and new chains
+(`tests/create2.rs`), reorgs, webhook delivery, the HTTP API, a full disk
+(`tests/storage_full.rs`), retention (`tests/maintenance.rs`) and the query plans
+(`tests/query_plans.rs`, which fails when an index stops being used or when any query in
+`src/` scans a large table).
+`examples/loadtest.rs` measures a large database (see [operations](operations.md#load-test)).
+
+## Documentation
+
+This site is built from `docs/` with [VitePress](https://vitepress.dev) and published to GitHub
+Pages when `main` changes.
+
+```sh
+cd docs && npm ci
+npm run dev      # preview while writing
+npm run build    # what CI runs; fails on a dead link
+```
+
+The page at <https://payroof.top> is in [`site/`](../site). `site/build.sh OUTPUT_DIR` builds it, with
+its plain-text guide made from these docs.

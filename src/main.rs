@@ -1,4 +1,5 @@
-//! The `payroof` binary: the server, and the `healthcheck` command the container image runs.
+//! The `payroof` binary: the server, the `invite` command and the `healthcheck` command the
+//! container image runs.
 use payroof::{App, config::Config};
 use std::sync::atomic::Ordering;
 #[tokio::main]
@@ -8,6 +9,9 @@ async fn main() -> anyhow::Result<()> {
     if first.as_deref() == Some("healthcheck") {
         return healthcheck(&args.next().unwrap_or("http://127.0.0.1:8080/readyz".into()));
     }
+    if first.as_deref() == Some("invite") {
+        return invite();
+    }
     tracing_subscriber::fmt()
         .json()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -15,13 +19,6 @@ async fn main() -> anyhow::Result<()> {
     let path = first.unwrap_or_else(|| "config/payroof.local.toml".into());
     let app = payroof::startup(Config::load(&path)?).await?;
     let listener = tokio::net::TcpListener::bind(app.config.bind).await?;
-    // Health is earned by this process's workers, never inherited from a previous run.
-    sqlx::query("DELETE FROM worker_state")
-        .execute(&app.db)
-        .await?;
-    sqlx::query("UPDATE chain_state SET healthy=0")
-        .execute(&app.db)
-        .await?;
     let workers = payroof::workers::start(app.clone());
     let result = axum::serve(
         listener,
@@ -38,6 +35,16 @@ async fn main() -> anyhow::Result<()> {
     }
     app.db.close().await;
     Ok(result?)
+}
+/// `invite`: a new one-time registration code, and the hash to put into `invite_hashes`.
+fn invite() -> anyhow::Result<()> {
+    let code = payroof::security::secret::id("inv_")?;
+    println!("code: {code}");
+    println!(
+        "hash: {}",
+        hex::encode(payroof::security::secret::hash(&code))
+    );
+    Ok(())
 }
 /// Readiness turns unavailable as soon as shutdown starts, so traffic drains first.
 async fn shutdown(app: App) {

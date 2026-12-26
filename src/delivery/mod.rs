@@ -1,10 +1,10 @@
 //! Signed webhook delivery.
 //!
-//! * [`queue`] adds deliveries when a transfer changes state.
-//! * [`worker`] sends them: per receiver, in order, one at a time, with back-off.
+//! * [`queue`] adds, orders, finishes and expires deliveries.
+//! * [`worker`] sends them, per receiver, with back-off.
 //! * [`ssrf`] keeps receivers away from internal networks.
 pub mod queue;
 pub mod ssrf;
-mod worker;
+pub mod worker;
 
-pub use worker::{MAX_ATTEMPTS, tick};
+pub use worker::tick;

@@ -1,9 +1,13 @@
-//! The delivery loop body: which receivers are due, one attempt, back-off.
-use super::ssrf;
+//! The delivery loop body: which receivers are due, one attempt, and what its outcome means.
+//!
+//! A receiver that refuses an event delays only that event and its successors. One that is
+//! unavailable is paused and probed with a different due event each time, so one event that
+//! makes it time out cannot starve the others.
+use super::{queue, ssrf};
 use crate::{App, security::secret::open, time::now};
 use futures_util::{StreamExt, stream};
-use sqlx::{Row, sqlite::SqliteRow};
-use std::time::Duration;
+use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
+use zeroize::Zeroizing;
 
 /// Receivers served per tick, earliest due first.
 const RECEIVERS_PER_TICK: i64 = 32;
@@ -11,30 +15,62 @@ const RECEIVERS_PER_TICK: i64 = 32;
 const PER_RECEIVER: usize = 10;
 /// Receivers served at once.
 const PARALLEL_RECEIVERS: usize = 8;
-/// Failed attempts after which a delivery is given up.
-pub const MAX_ATTEMPTS: i64 = 20;
-/// First retry delay in seconds; doubles per consecutive failure of the receiver.
-const BASE_DELAY: i64 = 5;
-/// The longest retry delay, in seconds.
-const MAX_DELAY: i64 = 2880;
-/// Time one delivery attempt may take.
-const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The first pause and back-off, in seconds; doubles with each step.
+const BASE_DELAY: i64 = 10;
+/// No pause or back-off is longer.
+const MAX_DELAY: i64 = 3_600;
+
+pub const DUE_RECEIVERS: &str = "SELECT id,url,secret_ciphertext FROM webhooks
+     WHERE next_attempt_at<=? ORDER BY next_attempt_at LIMIT ?";
+/// The due delivery of a receiver that was tried the longest ago.
+pub const DUE_DELIVERY: &str =
+    "SELECT d.id,d.transfer_id,d.event_id,d.attempts,d.created_at,e.payload_json
+     FROM webhook_deliveries d JOIN transfer_events e ON e.id=d.event_id
+     JOIN webhooks w ON w.id=d.webhook_id
+     WHERE d.webhook_id=?1 AND d.next_attempt_at<=?2 AND COALESCE(w.paused_until,0)<=?2
+     ORDER BY d.next_attempt_at,d.id LIMIT 1";
+/// Events held back by an unavailable receiver, once it answers again.
+pub const RELEASE: &str = "UPDATE webhook_deliveries SET next_attempt_at=?1
+     WHERE webhook_id=?2 AND next_attempt_at>?1 AND unavailable=1";
+
+/// What an attempt says about the receiver and the event.
+#[derive(Clone, Copy)]
+enum Answer {
+    Accepted,
+    /// The receiver answered and does not want this event now.
+    Refused(u16),
+    /// Nothing to be had from the receiver: the status, if it answered at all.
+    Unavailable(Option<u16>),
+}
+impl Answer {
+    fn of(status: Option<u16>) -> Self {
+        match status {
+            Some(200..=299) => Self::Accepted,
+            None | Some(429 | 502 | 503 | 504) => Self::Unavailable(status),
+            Some(status) => Self::Refused(status),
+        }
+    }
+}
+
+/// One delivery about to be attempted.
+struct Delivery {
+    id: i64,
+    webhook: String,
+    transfer: String,
+    event: String,
+    body: String,
+    attempts: i64,
+}
 
 /// Serves the receivers that are due. Receivers are independent: a slow, failing or broken one
-/// delays only its own deliveries. Within a receiver, deliveries go out strictly in the order
-/// they were queued, and the next one is only attempted after the previous one was delivered
-/// or given up, so a transfer's `seen`, `orphaned` and `confirmed` never arrive out of order.
-/// A failed attempt backs the whole receiver off; the work per tick is bounded by
+/// delays only its own deliveries. The work per tick is bounded by
 /// `RECEIVERS_PER_TICK * PER_RECEIVER`, however many deliveries are queued.
 pub async fn tick(app: &App) -> anyhow::Result<()> {
-    let due = sqlx::query(
-        "SELECT id,url,secret_ciphertext FROM webhooks
-         WHERE next_attempt_at<=? ORDER BY next_attempt_at LIMIT ?",
-    )
-    .bind(now())
-    .bind(RECEIVERS_PER_TICK)
-    .fetch_all(&app.db)
-    .await?;
+    let due = sqlx::query(DUE_RECEIVERS)
+        .bind(now())
+        .bind(RECEIVERS_PER_TICK)
+        .fetch_all(&app.db)
+        .await?;
     let results: Vec<anyhow::Result<()>> = stream::iter(due)
         .map(|receiver| serve(app, receiver))
         .buffer_unordered(PARALLEL_RECEIVERS)
@@ -43,133 +79,228 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
     results.into_iter().collect()
 }
 
-/// Delivers a receiver's queue head until it fails, the queue is empty or the tick's share is
-/// used up (the receiver then stays due for the next tick).
+/// Delivers a receiver's due events until it is unavailable, nothing is due or the tick's share
+/// is used up.
 async fn serve(app: &App, receiver: SqliteRow) -> anyhow::Result<()> {
-    let id: String = receiver.get("id");
+    let webhook: String = receiver.get("id");
     for _ in 0..PER_RECEIVER {
-        let head = sqlx::query(
-            "SELECT d.id,d.event_id,d.attempts,e.payload_json
-             FROM webhook_deliveries d JOIN transfer_events e ON e.id=d.event_id
-             WHERE d.webhook_id=? AND d.sent_at IS NULL AND d.failed_at IS NULL
-             ORDER BY d.id LIMIT 1",
-        )
-        .bind(&id)
-        .fetch_optional(&app.db)
-        .await?;
-        let Some(head) = head else {
-            // Drained. Checked and cleared in one statement: a delivery queued meanwhile wins.
-            sqlx::query(
-                "UPDATE webhooks SET next_attempt_at=NULL WHERE id=? AND NOT EXISTS(
-                   SELECT 1 FROM webhook_deliveries
-                   WHERE webhook_id=webhooks.id AND sent_at IS NULL AND failed_at IS NULL)",
-            )
-            .bind(&id)
-            .execute(&app.db)
-            .await?;
+        let Some(row) = sqlx::query(DUE_DELIVERY)
+            .bind(&webhook)
+            .bind(now())
+            .fetch_optional(&app.db)
+            .await?
+        else {
+            let mut tx = crate::db::write(&app.db).await?;
+            queue::reschedule(&mut tx, &webhook).await?;
+            tx.commit().await?;
             return Ok(());
         };
-        if !attempt(app, &receiver, &head).await? {
+        let delivery = Delivery {
+            id: row.get("id"),
+            webhook: webhook.clone(),
+            transfer: row.get("transfer_id"),
+            event: row.get("event_id"),
+            body: row.get("payload_json"),
+            attempts: row.get("attempts"),
+        };
+        if row.get::<i64, _>("created_at") + app.config.retention.delivery_seconds() <= now() {
+            give_up(app, &delivery).await?;
+        } else if !attempt(app, &receiver, delivery).await? {
             return Ok(());
+        }
+    }
+    // Still busy: behind the other receivers that are due.
+    sqlx::query("UPDATE webhooks SET next_attempt_at=?1 WHERE id=?2 AND next_attempt_at<?1")
+        .bind(now())
+        .bind(&webhook)
+        .execute(&app.db)
+        .await?;
+    Ok(())
+}
+
+async fn give_up(app: &App, delivery: &Delivery) -> anyhow::Result<()> {
+    let mut tx = crate::db::write(&app.db).await?;
+    queue::finish(
+        &mut tx,
+        delivery.id,
+        &delivery.webhook,
+        &delivery.transfer,
+        false,
+    )
+    .await?;
+    queue::reschedule(&mut tx, &delivery.webhook).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The signing secret; an error means the stored delivery or receiver is corrupt.
+fn secret(
+    app: &App,
+    receiver: &SqliteRow,
+    delivery: &Delivery,
+) -> anyhow::Result<Zeroizing<[u8; 32]>> {
+    let _: serde_json::Value = serde_json::from_str(&delivery.body)?;
+    let secret = open(
+        &app.master,
+        crate::http::webhooks::aad(&delivery.webhook).as_bytes(),
+        receiver.get("secret_ciphertext"),
+    )?;
+    Ok(Zeroizing::new(
+        crate::crypto::webhook::decode_webhook_secret(std::str::from_utf8(&secret)?)?,
+    ))
+}
+
+/// One attempt; whether the receiver should get more in this tick.
+async fn attempt(app: &App, receiver: &SqliteRow, delivery: Delivery) -> anyhow::Result<bool> {
+    // Persisted-state corruption is not a network outage: this delivery alone is given up.
+    let secret = match secret(app, receiver, &delivery) {
+        Ok(secret) => secret,
+        Err(error) => {
+            tracing::error!(event = %delivery.event, webhook = %delivery.webhook, %error,
+                "stored delivery is unreadable and was given up");
+            give_up(app, &delivery).await?;
+            return Ok(true);
+        }
+    };
+    let attempts = delivery.attempts + 1;
+    let timestamp = now();
+    // Recorded before the request leaves: after a crash the event still counts as possibly
+    // received, and is not sent again before its back-off.
+    let recorded = sqlx::query(
+        "UPDATE webhook_deliveries SET attempts=?,attempted_at=?,next_attempt_at=?
+         WHERE id=? AND next_attempt_at IS NOT NULL",
+    )
+    .bind(attempts)
+    .bind(timestamp)
+    .bind(timestamp + backoff(attempts)?)
+    .bind(delivery.id)
+    .execute(&app.db)
+    .await?
+    .rows_affected();
+    if recorded == 0 {
+        return Ok(true);
+    }
+    let answer = Answer::of(
+        send(app, receiver.get("url"), &delivery, &secret, timestamp)
+            .await
+            .ok(),
+    );
+    let mut tx = crate::db::write(&app.db).await?;
+    settle(&mut tx, &delivery, attempts, answer).await?;
+    queue::reschedule(&mut tx, &delivery.webhook).await?;
+    tx.commit().await?;
+    crate::workers::heartbeat(app, "delivery", true).await;
+    Ok(!matches!(answer, Answer::Unavailable(_)))
+}
+
+async fn send(
+    app: &App,
+    url: &str,
+    delivery: &Delivery,
+    secret: &[u8; 32],
+    timestamp: i64,
+) -> anyhow::Result<u16> {
+    let http = ssrf::webhook_client(url, app.config.development, app.attempt_timeout).await?;
+    let response = http
+        .post(url)
+        .header("content-type", "application/json")
+        .header("payroof-id", &delivery.event)
+        .header("payroof-timestamp", timestamp)
+        .header(
+            "payroof-signature",
+            crate::crypto::webhook::sign_webhook(secret, timestamp, delivery.body.as_bytes()),
+        )
+        .body(delivery.body.clone())
+        .send()
+        .await?;
+    Ok(response.status().as_u16())
+}
+
+async fn settle(
+    db: &mut SqliteConnection,
+    delivery: &Delivery,
+    attempts: i64,
+    answer: Answer,
+) -> anyhow::Result<()> {
+    // The receiver may have been deleted while the attempt was in flight.
+    let Some(row) = sqlx::query("SELECT failures,last_failed FROM webhooks WHERE id=?")
+        .bind(&delivery.webhook)
+        .fetch_optional(&mut *db)
+        .await?
+    else {
+        return Ok(());
+    };
+    let failures: i64 = row.get("failures");
+    let status = match answer {
+        Answer::Accepted => None,
+        Answer::Refused(status) => Some(status),
+        Answer::Unavailable(status) => status,
+    };
+    sqlx::query("UPDATE webhook_deliveries SET last_status=?,unavailable=? WHERE id=?")
+        .bind(status.map(i64::from))
+        .bind(matches!(answer, Answer::Unavailable(_)))
+        .bind(delivery.id)
+        .execute(&mut *db)
+        .await?;
+    let time = now();
+    match answer {
+        Answer::Accepted => {
+            queue::finish(db, delivery.id, &delivery.webhook, &delivery.transfer, true).await?;
+            // Several different events had found it unavailable: it was down, and is back.
+            if failures >= 2 {
+                sqlx::query(RELEASE)
+                    .bind(time)
+                    .bind(&delivery.webhook)
+                    .execute(&mut *db)
+                    .await?;
+            }
+            sqlx::query(
+                "UPDATE webhooks SET failures=0,paused_until=NULL,last_failed=NULL WHERE id=?",
+            )
+            .bind(&delivery.webhook)
+            .execute(db)
+            .await?;
+        }
+        Answer::Refused(_) => {
+            retry_at(db, delivery.id, time + backoff(attempts)?).await?;
+        }
+        Answer::Unavailable(_) => {
+            let same = row.get::<Option<i64>, _>("last_failed") == Some(delivery.id);
+            let failures = if failures == 0 || same {
+                retry_at(db, delivery.id, time + backoff(attempts)?).await?;
+                1
+            } else {
+                // To the back of the queue: everything due now goes first.
+                retry_at(db, delivery.id, time + 1).await?;
+                failures + 1
+            };
+            sqlx::query("UPDATE webhooks SET failures=?,paused_until=?,last_failed=? WHERE id=?")
+                .bind(failures)
+                .bind(time + backoff(failures)?)
+                .bind(delivery.id)
+                .bind(&delivery.webhook)
+                .execute(db)
+                .await?;
         }
     }
     Ok(())
 }
 
-/// One attempt; whether the receiver accepted it.
-async fn attempt(app: &App, receiver: &SqliteRow, head: &SqliteRow) -> anyhow::Result<bool> {
-    let webhook: String = receiver.get("id");
-    let delivery: i64 = head.get("id");
-    let event: String = head.get("event_id");
-    let body: String = head.get("payload_json");
-    let url: String = receiver.get("url");
-    let timestamp = now();
-    // Persisted-state corruption is not a network outage: the delivery is given up at once
-    // instead of retried, and the error fails the tick so it is logged visibly.
-    let secret = (|| {
-        let _: serde_json::Value = serde_json::from_str(&body)?;
-        let secret = open(
-            &app.master,
-            crate::http::webhooks::aad(&webhook).as_bytes(),
-            receiver.get("secret_ciphertext"),
-        )?;
-        crate::crypto::webhook::decode_webhook_secret(std::str::from_utf8(&secret)?)
-    })();
-    let secret = match secret {
-        Ok(secret) => zeroize::Zeroizing::new(secret),
-        Err(error) => {
-            sqlx::query("UPDATE webhook_deliveries SET failed_at=? WHERE id=?")
-                .bind(now())
-                .bind(delivery)
-                .execute(&app.db)
-                .await?;
-            return Err(error.context(format!(
-                "stored delivery {event} for {webhook} is unreadable"
-            )));
-        }
-    };
-    let result = async {
-        let http = ssrf::webhook_client(&url, app.config.development, ATTEMPT_TIMEOUT).await?;
-        let response = http
-            .post(&url)
-            .header("content-type", "application/json")
-            .header("payroof-id", &event)
-            .header("payroof-timestamp", timestamp)
-            .header(
-                "payroof-signature",
-                crate::crypto::webhook::sign_webhook(&*secret, timestamp, body.as_bytes()),
-            )
-            .body(body)
-            .send()
-            .await?;
-        Ok::<_, anyhow::Error>(response.status().as_u16())
-    }
-    .await;
-    let status = result.ok().map(i64::from);
-    let success = status.is_some_and(|s| (200..300).contains(&s));
-    let attempts = head.get::<i64, _>("attempts") + 1;
-    let finished = now();
-    sqlx::query(
-        "UPDATE webhook_deliveries SET attempts=?,last_status=?,sent_at=?,failed_at=? WHERE id=?",
-    )
-    .bind(attempts)
-    .bind(status)
-    .bind(success.then_some(finished))
-    .bind((!success && attempts >= MAX_ATTEMPTS).then_some(finished))
-    .bind(delivery)
-    .execute(&app.db)
-    .await?;
-    if success {
-        sqlx::query("UPDATE webhooks SET failures=0 WHERE id=? AND failures<>0")
-            .bind(&webhook)
-            .execute(&app.db)
-            .await?;
-    } else {
-        // The receiver may have been deleted while the attempt was in flight: nothing to back off.
-        let failures: Option<i64> = sqlx::query_scalar(
-            "UPDATE webhooks SET failures=failures+1 WHERE id=? RETURNING failures",
-        )
-        .bind(&webhook)
-        .fetch_optional(&app.db)
+async fn retry_at(db: &mut SqliteConnection, delivery: i64, time: i64) -> anyhow::Result<()> {
+    sqlx::query("UPDATE webhook_deliveries SET next_attempt_at=? WHERE id=?")
+        .bind(time)
+        .bind(delivery)
+        .execute(db)
         .await?;
-        if let Some(failures) = failures {
-            sqlx::query("UPDATE webhooks SET next_attempt_at=? WHERE id=?")
-                .bind(finished + retry_delay(failures)?)
-                .bind(&webhook)
-                .execute(&app.db)
-                .await?;
-        }
-    }
-    crate::workers::heartbeat(app, "delivery", true).await;
-    Ok(success)
+    Ok(())
 }
 
-/// Seconds to wait after `failures` consecutive failures: exponential, capped, with up to 25%
-/// jitter so receivers that failed together do not retry together.
-fn retry_delay(failures: i64) -> anyhow::Result<i64> {
-    let base = (BASE_DELAY << failures.clamp(0, 12)).min(MAX_DELAY);
+/// Seconds to wait at step `n` (from 1): exponential, never above [`MAX_DELAY`], with up to 25 %
+/// jitter downwards so that receivers that failed together do not retry together.
+fn backoff(n: i64) -> anyhow::Result<i64> {
+    let delay = (BASE_DELAY << (n - 1).clamp(0, 16)).min(MAX_DELAY);
     let random = u16::from_be_bytes(crate::security::secret::random::<2>()?);
-    Ok(base + i64::from(random) % (base / 4 + 1))
+    Ok(delay - i64::from(random) % (delay / 4 + 1))
 }
 
 #[cfg(test)]
@@ -177,11 +308,23 @@ mod tests {
     use super::*;
     #[test]
     fn delays_grow_then_cap_with_bounded_jitter() {
-        let delay = |failures| retry_delay(failures).unwrap();
-        assert!((10..=12).contains(&delay(1)));
-        assert!((20..=25).contains(&delay(2)));
-        for failures in [10, 12, 100] {
-            assert!((MAX_DELAY..=MAX_DELAY + MAX_DELAY / 4).contains(&delay(failures)));
+        for _ in 0..1000 {
+            let delay = |n| backoff(n).unwrap();
+            assert!((8..=10).contains(&delay(1)));
+            assert!((15..=20).contains(&delay(2)));
+            for n in [10, 12, 100, i64::MAX] {
+                assert!((2_700..=MAX_DELAY).contains(&delay(n)));
+            }
+        }
+    }
+    #[test]
+    fn answers() {
+        assert!(matches!(Answer::of(Some(204)), Answer::Accepted));
+        for status in [None, Some(429), Some(502), Some(503), Some(504)] {
+            assert!(matches!(Answer::of(status), Answer::Unavailable(_)));
+        }
+        for status in [302, 400, 404, 500, 501] {
+            assert!(matches!(Answer::of(Some(status)), Answer::Refused(_)));
         }
     }
 }

@@ -4,3 +4,4 @@
 !Cargo.lock
 !migrations
 !src
+!contracts/deposit.creation.hex

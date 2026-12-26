@@ -18,7 +18,7 @@ mod tests {
     use super::*;
     #[test]
     fn opaque() {
-        assert!(reference("Paths.ORDER~42"));
+        assert!(reference("Shop.ORDER~42"));
         assert!(reference("_"));
         for s in ["", "a/b", "é", "a b"] {
             assert!(!reference(s));

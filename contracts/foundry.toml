@@ -1,0 +1,25 @@
+# Everything that changes the bytecode is pinned: the deposit init code is part of every
+# CREATE2 address, so a different compiler or setting would mean different addresses.
+[profile.default]
+src = "src"
+test = "test"
+script = "script"
+out = "out"
+libs = []
+solc_version = "0.8.34"
+evm_version = "cancun"
+optimizer = true
+# Every first sweep deploys a deposit: small code matters more than cheap calls.
+optimizer_runs = 1
+via_ir = true
+bytecode_hash = "none"
+cbor_metadata = false
+fs_permissions = [{ access = "read-write", path = "./" }]
+
+[fuzz]
+runs = 1000
+
+[invariant]
+runs = 256
+depth = 64
+fail_on_revert = true

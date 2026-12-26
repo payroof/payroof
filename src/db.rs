@@ -28,9 +28,9 @@ pub async fn connect(url: &str) -> anyhow::Result<SqlitePool> {
         .create_if_missing(true)
         .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
-        // Safe with WAL: no corruption, at worst the last commits are lost on power loss and the
-        // scanner re-observes them. Avoids an fsync per commit.
-        .synchronous(SqliteSynchronous::Normal)
+        // Every commit reaches the disk before it is answered: an allocation lost to a power cut
+        // would give the same index, and so the same address, to another order.
+        .synchronous(SqliteSynchronous::Full)
         .busy_timeout(BUSY_TIMEOUT)
         // Freed pages are returned to the file by `maintenance::prune` (incremental vacuum), so
         // the file does not stay at its high-water mark after expired rows are deleted.
