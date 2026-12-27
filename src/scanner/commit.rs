@@ -1,6 +1,9 @@
 //! Atomic commit of observed blocks: transfers, events, deliveries, confirmations and the
 //! checkpoint.
-use super::{events, parse::Incoming};
+use super::{
+    events,
+    parse::{Incoming, Observed},
+};
 use crate::{
     App,
     config::{Amount, Chain},
@@ -11,15 +14,6 @@ use crate::{
 use sqlx::{Row, SqliteConnection};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-
-/// A block of the window, fully observed but not yet committed.
-pub(super) struct Observed {
-    pub(super) height: i64,
-    pub(super) hash: String,
-    pub(super) parent: String,
-    pub(super) time: i64,
-    pub(super) incoming: Vec<Incoming>,
-}
 
 /// The transfer row of exactly this payment.
 const SAME_PAYMENT: &str = "SELECT id,state FROM transfers

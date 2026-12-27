@@ -423,7 +423,7 @@ fn answer(chain: &Chain, method: &str, params: &Value) -> Value {
             .find(|b| b.payments.iter().any(|p| json!(word(p.tx)) == params[0]))
             .map_or(
                 Value::Null,
-                |b| json!({"status":"0x1","blockHash":word(b.hash)}),
+                |b| json!({"status":"0x1","blockHash":word(b.hash),"transactionHash":params[0]}),
             ),
         "eth_getLogs" => {
             let filter = &params[0];

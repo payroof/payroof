@@ -233,6 +233,13 @@ impl Config {
                     chain.id
                 );
             }
+            // A transaction has just one `value`, with no asset id to distinguish two
+            // native currencies. Matching it to both would report the same payment twice.
+            anyhow::ensure!(
+                chain.assets.iter().filter(|a| a.kind == "native").count() <= 1,
+                "chain {} can have at most one native asset",
+                chain.id
+            );
             let mut assets = std::collections::BTreeSet::new();
             for a in &chain.assets {
                 anyhow::ensure!(
@@ -376,6 +383,22 @@ mod tests {
         .unwrap();
         assert!(Config::load(path.to_str().unwrap()).is_err());
         std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn one_native_value_cannot_be_reported_under_two_asset_ids() {
+        let mut config: Config =
+            toml::from_str(include_str!("../../config/payroof.local.toml")).unwrap();
+        let assets = &mut config.chains[0].assets;
+        let mut other = assets[0].clone();
+        other.id = "eip155:31337/slip44:1".into();
+        assets.push(other);
+        assert!(
+            config
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("one native asset")
+        );
     }
     #[test]
     fn asset_kind_and_contract_must_match_canonical_identity() {

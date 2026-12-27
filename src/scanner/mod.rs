@@ -22,7 +22,7 @@ use parse::height;
 use rpc::Rpc;
 use serde_json::json;
 use sqlx::Row;
-use std::{collections::BTreeSet, time::Duration};
+use std::collections::BTreeSet;
 
 pub use start::{VerifiedFactories, start};
 pub use state::ScanState;
@@ -68,31 +68,27 @@ pub async fn watched(
         .map(|row| crate::crypto::hex::encode(row.get("address")))
         .collect())
 }
-/// While the head is unchanged, the last scanned block is re-verified at this interval.
-const IDLE_RECHECK: Duration = Duration::from_secs(30);
 
 /// Progress of one `scan` call.
 pub struct Outcome {
     /// Blocks remain between the scan height and the head.
     pub behind: bool,
 }
-/// What one scan step did.
-pub(crate) enum Block {
-    Idle,
-    Rewound,
-    Scanned { next: i64 },
-}
-
 /// The chain's current block height, from the endpoint recorded in `pin` when usable.
 async fn head(rpc: &Rpc, pin: &mut Option<usize>) -> anyhow::Result<i64> {
-    height(&rpc.call(pin, "eth_blockNumber", json!([])).await?)
+    let head = height(&rpc.call(pin, "eth_blockNumber", json!([])).await?)?;
+    anyhow::ensure!(
+        head < i64::MAX,
+        "block height leaves no room for the checkpoint"
+    );
+    Ok(head)
 }
 /// The current head, or `None` when the answering node lags far behind what was seen
 /// (treated as "no new block"; the node is cooled down so another one is asked next).
 async fn observe_head(
     rpc: &Rpc,
     pin: &mut Option<usize>,
-    state: &ScanState,
+    state: &mut ScanState,
 ) -> anyhow::Result<Option<i64>> {
     let mut lagged = false;
     for _ in 0..rpc.len() {
@@ -102,13 +98,16 @@ async fn observe_head(
             Err(_) if lagged => return Ok(None),
             Err(error) => return Err(error),
         };
-        match (state.last_head, *pin) {
-            (Some(seen), Some(i)) if head + HEAD_REGRESSION_TOLERANCE < seen => {
+        match (state.highest_head, *pin) {
+            (Some(seen), Some(i)) if head < seen - HEAD_REGRESSION_TOLERANCE => {
                 rpc.penalize(i, "RPC endpoint lagging", None, false);
                 *pin = None;
                 lagged = true;
             }
-            _ => return Ok(Some(head)),
+            _ => {
+                state.highest_head = state.highest_head.max(Some(head));
+                return Ok(Some(head));
+            }
         }
     }
     Ok(None)
@@ -129,27 +128,14 @@ pub async fn scan(
     let Some(head) = observe_head(rpc, &mut pin, state).await? else {
         return Ok(Outcome { behind: false });
     };
-    let unchanged = state.last_head == Some(head)
-        && state
-            .last_check
-            .is_some_and(|checked| checked.elapsed() < IDLE_RECHECK);
-    state.last_head = Some(head);
-    if unchanged {
-        let next: Option<i64> =
-            sqlx::query_scalar("SELECT next_height FROM chain_state WHERE chain=?")
-                .bind(&chain.id)
-                .fetch_one(&app.db)
-                .await?;
-        if next.is_some_and(|next| next > head) {
-            return Ok(Outcome { behind: false });
-        }
-    }
-    let behind =
-        match window::scan_window(app, chain, rpc, &mut pin, state, head, max_blocks.max(1)).await?
-        {
-            Block::Idle => false,
-            Block::Rewound => true,
-            Block::Scanned { next } => next <= head,
-        };
-    Ok(Outcome { behind })
+    window::scan_window(
+        app,
+        chain,
+        rpc,
+        pin,
+        state,
+        head,
+        max_blocks.clamp(1, MAX_BLOCKS_PER_STEP),
+    )
+    .await
 }

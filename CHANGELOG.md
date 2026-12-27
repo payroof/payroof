@@ -3,6 +3,32 @@
 All notable changes to this project are documented in this file. The format is based
 on Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [0.11.0] - 2026-12-27
+
+The HTTP API, webhook format and database schema are unchanged from 0.10.0.
+Keep your database and keys.
+
+### Breaking
+
+- Each chain can have at most one `native` asset. Previously, multiple native asset IDs
+  caused one payment to be reported under each ID.
+- The Rust scanner reads health with the checkpoint. `ScanState.healthy_marked` is gone.
+
+### Fixed
+
+- A node behind the checkpoint no longer causes false `orphaned` webhooks. The scanner
+  checks block numbers and does not reuse a failed tip check on the next poll.
+- A missing, malformed or mismatched native receipt stops the scan before the payment
+  can be skipped. A removed log in a range triggers a fresh lookup by block hash.
+- Block and log requests share `max_concurrency`. A late RPC success cannot cancel a
+  newer cooldown or bypass chain verification, and concurrent failures respect `Retry-After`.
+- Long polling intervals no longer cause healthy scanners to fail readiness checks.
+
+### Changed
+
+- The scanner decodes blocks as they arrive, keeps only headers and potential payments,
+  and looks up native and token recipients together.
+
 ## [0.10.0] - 2026-12-27
 
 A simpler HTTP API. There is no compatibility with 0.9: start with an empty database, and update

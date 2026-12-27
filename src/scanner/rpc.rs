@@ -153,10 +153,19 @@ struct Endpoint {
 struct Health {
     failures: u32,
     cooling_until: Option<Instant>,
-    /// When the endpoint was last penalised; concurrent requests that began before that
-    /// do not escalate the cooldown again.
-    last_penalty: Option<Instant>,
+    /// Requests admitted before a cooldown can neither clear it nor verify the endpoint.
+    generation: u64,
     verified: bool,
+}
+impl Health {
+    fn is_cooling(&self, now: Instant) -> bool {
+        self.cooling_until.is_some_and(|until| until > now)
+    }
+
+    fn invalidate(&mut self) {
+        self.generation += 1;
+        self.verified = false;
+    }
 }
 
 pub struct Rpc {
@@ -231,8 +240,8 @@ impl Rpc {
     }
     /// How long until some endpoint may be tried again; `None` when one is usable now.
     pub fn retry_in(&self) -> Option<Duration> {
-        let now = Instant::now();
         let health = self.health();
+        let now = Instant::now();
         let mut soonest = None;
         for h in health.iter() {
             match h.cooling_until {
@@ -245,37 +254,34 @@ impl Rpc {
         }
         soonest
     }
-    /// Usable endpoints, `prefer` first, otherwise in priority order.
-    fn candidates(&self, prefer: Option<usize>) -> Vec<usize> {
-        let now = Instant::now();
+    /// Check eligibility and capture health together, immediately before each attempt.
+    fn admit(&self, i: usize) -> Option<(u64, bool)> {
         let health = self.health();
-        let usable = |i: usize| health[i].cooling_until.is_none_or(|until| until <= now);
-        let mut order: Vec<usize> = prefer
-            .filter(|&i| i < health.len() && usable(i))
-            .into_iter()
-            .collect();
-        order.extend((0..health.len()).filter(|&i| usable(i) && Some(i) != prefer));
-        order
+        let h = &health[i];
+        (!h.is_cooling(Instant::now())).then_some((h.generation, h.verified))
     }
-    fn succeed(&self, i: usize) {
+    fn succeed(&self, i: usize, generation: u64) {
         let mut health = self.health();
-        if health[i].failures > 0 {
+        let h = &mut health[i];
+        if h.generation != generation {
+            return;
+        }
+        if h.failures > 0 {
             tracing::info!(chain=%self.chain_id, endpoint=%self.endpoints[i].host, "RPC endpoint recovered");
         }
-        health[i].failures = 0;
-        health[i].cooling_until = None;
+        h.failures = 0;
+        h.cooling_until = None;
     }
     /// Starts or extends a cooldown: exponential, at least the server's `Retry-After`.
     pub fn penalize(&self, i: usize, reason: &str, retry_after: Option<Duration>, long: bool) {
-        self.penalize_since(i, Instant::now(), reason, retry_after, long);
+        self.record_failure(i, None, reason, retry_after, long);
     }
-    /// Like [`Self::penalize`] for a request started at `started`: when another request
-    /// already penalised the endpoint after that, this failure belongs to the same
-    /// incident and does not escalate the cooldown (a burst of concurrent 429s counts once).
-    fn penalize_since(
+    /// Only the first failure from a generation increases the backoff; later responses
+    /// from that generation can still extend the deadline via Retry-After.
+    fn record_failure(
         &self,
         i: usize,
-        started: Instant,
+        generation: Option<u64>,
         reason: &str,
         retry_after: Option<Duration>,
         long: bool,
@@ -283,18 +289,23 @@ impl Rpc {
         self.pressure.fetch_add(1, Ordering::Relaxed);
         let mut health = self.health();
         let h = &mut health[i];
-        if h.last_penalty.is_some_and(|at| at > started) {
-            if let Some(server) = retry_after {
-                let until = Instant::now() + server;
-                if h.cooling_until.is_none_or(|c| c < until) {
-                    h.cooling_until = Some(until);
+        let now = Instant::now();
+        if generation.is_some_and(|g| g != h.generation) {
+            if let Some(until) = retry_after.map(|server| now + server)
+                && until > now
+                && h.cooling_until.is_none_or(|c| c < until)
+            {
+                // If the endpoint already reopened, invalidate attempts admitted since
+                // then too, so they cannot undo this new cooldown.
+                if !h.is_cooling(now) {
+                    h.invalidate();
                 }
+                h.cooling_until = Some(until);
             }
             return;
         }
-        h.last_penalty = Some(Instant::now());
+        h.invalidate();
         h.failures = h.failures.saturating_add(1);
-        h.verified = false;
         let exponent = (h.failures - 1).min(16);
         let mut delay = self.base.saturating_mul(1u32 << exponent).min(self.max);
         if long {
@@ -303,9 +314,11 @@ impl Rpc {
         if let Some(server) = retry_after {
             delay = delay.max(server);
         }
-        h.cooling_until = Some(Instant::now() + delay);
+        let until = (now + delay).max(h.cooling_until.unwrap_or(now));
+        h.cooling_until = Some(until);
         let first = h.failures == 1;
         drop(health);
+        let delay = until - now;
         // One warning per outage; repeated failures of an already-cooling endpoint are quiet.
         if first {
             tracing::warn!(chain=%self.chain_id, endpoint=%self.endpoints[i].host, reason,
@@ -324,49 +337,58 @@ impl Rpc {
         method: &str,
         params: Value,
     ) -> anyhow::Result<Value> {
-        let order = self.candidates(*prefer);
-        if order.is_empty() {
-            return Err(Unavailable {
-                retry_in: self.retry_in().unwrap_or_default(),
-                detail: "every endpoint is cooling down".into(),
-            }
-            .into());
-        }
-        let mut last = String::from("no endpoint answered");
+        let preferred = (*prefer).filter(|&i| i < self.len());
+        let order = preferred
+            .into_iter()
+            .chain((0..self.len()).filter(|&i| Some(i) != preferred));
+        let mut last = None;
         for i in order {
-            let started = Instant::now();
-            match self.attempt(i, method, &params).await {
-                Ok(value) => {
-                    self.succeed(i);
+            let Some((generation, verified)) = self.admit(i) else {
+                continue;
+            };
+            match self.attempt(i, generation, verified, method, &params).await {
+                Ok(Some(value)) => {
+                    self.succeed(i, generation);
                     *prefer = Some(i);
                     return Ok(value);
                 }
+                Ok(None) => {}
                 Err(Fault::Endpoint {
                     reason,
                     retry_after,
                     long,
                 }) => {
-                    self.penalize_since(i, started, &reason, retry_after, long);
+                    self.record_failure(i, Some(generation), &reason, retry_after, long);
                     if *prefer == Some(i) {
                         *prefer = None;
                     }
-                    last = reason;
+                    last = Some(reason);
                 }
-                Err(Fault::Request(reason)) => last = reason,
+                Err(Fault::Request(reason)) => last = Some(reason),
                 Err(Fault::Range) => return Err(RangeLimit.into()),
             }
         }
         match self.retry_in() {
             Some(retry_in) => Err(Unavailable {
                 retry_in,
-                detail: last,
+                detail: last.unwrap_or_else(|| "every endpoint is cooling down".into()),
             }
             .into()),
-            None => Err(anyhow::anyhow!(last)),
+            None => Err(anyhow::anyhow!(
+                last.unwrap_or_else(|| "no endpoint answered".into())
+            )),
         }
     }
-    async fn attempt(&self, i: usize, method: &str, params: &Value) -> Result<Value, Fault> {
-        if !self.health()[i].verified {
+    // None means another request cooled this endpoint down during chain verification.
+    async fn attempt(
+        &self,
+        i: usize,
+        generation: u64,
+        verified: bool,
+        method: &str,
+        params: &Value,
+    ) -> Result<Option<Value>, Fault> {
+        if !verified {
             let actual = self.send(i, "eth_chainId", &json!([])).await?;
             let actual = actual
                 .as_str()
@@ -379,9 +401,14 @@ impl Rpc {
                     long: true,
                 });
             }
-            self.health()[i].verified = true;
+            let mut health = self.health();
+            let h = &mut health[i];
+            if h.generation != generation {
+                return Ok(None);
+            }
+            h.verified = true;
         }
-        self.send(i, method, params).await
+        self.send(i, method, params).await.map(Some)
     }
     async fn send(&self, i: usize, method: &str, params: &Value) -> Result<Value, Fault> {
         // Error texts below are fixed strings: reqwest's own errors embed the URL.
@@ -429,7 +456,7 @@ impl Rpc {
                 Err(_) => return Err(Fault::endpoint("RPC response interrupted")),
             }
         }
-        let value: Value =
+        let mut value: Value =
             serde_json::from_slice(&body).map_err(|_| Fault::endpoint("RPC response invalid"))?;
         if let Some(error) = value.get("error") {
             let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
@@ -444,8 +471,8 @@ impl Rpc {
             });
         }
         value
-            .get("result")
-            .cloned()
+            .as_object_mut()
+            .and_then(|object| object.remove("result"))
             .ok_or_else(|| Fault::endpoint("RPC response invalid"))
     }
 }
@@ -458,6 +485,7 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+    use tokio::sync::Notify;
 
     /// A scripted node: `mode` picks the reply, `hits` counts non-chainId requests.
     #[derive(Clone)]
@@ -465,6 +493,20 @@ mod tests {
         mode: Arc<Mutex<&'static str>>,
         hits: Arc<AtomicUsize>,
         chain: &'static str,
+        held: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+    impl Node {
+        async fn hold(&self) {
+            self.held.notify_one();
+            self.release.notified().await;
+        }
+
+        async fn wait_until_held(&self) {
+            tokio::time::timeout(Duration::from_secs(5), self.held.notified())
+                .await
+                .expect("request never reached the node");
+        }
     }
     /// `body` gzip-compressed, as a node honouring `Accept-Encoding: gzip` sends it.
     fn gzipped(body: &[u8]) -> axum::response::Response {
@@ -485,20 +527,26 @@ mod tests {
         headers: axum::http::HeaderMap,
         axum::Json(req): axum::Json<Value>,
     ) -> axum::response::Response {
+        let mode = *node.mode.lock().unwrap();
         if req["method"] == "eth_chainId" {
+            if mode == "hold-chain" {
+                node.hold().await;
+            }
             return axum::Json(json!({"jsonrpc":"2.0","id":1,"result":node.chain})).into_response();
         }
         node.hits.fetch_add(1, Ordering::SeqCst);
-        let mode = *node.mode.lock().unwrap();
+        if matches!(mode, "hold-result" | "hold-429" | "hold-500") {
+            node.hold().await;
+        }
         match mode {
-            "429" => (
+            "429" | "hold-429" => (
                 StatusCode::TOO_MANY_REQUESTS,
-                [("retry-after", "1")],
+                [("retry-after", if mode == "429" { "1" } else { "60" })],
                 "slow down",
             )
                 .into_response(),
             "403" => StatusCode::FORBIDDEN.into_response(),
-            "500" => StatusCode::BAD_GATEWAY.into_response(),
+            "500" | "hold-500" => StatusCode::BAD_GATEWAY.into_response(),
             "limit" => axum::Json(
                 json!({"jsonrpc":"2.0","id":1,"error":{"code":-32005,"message":"limit exceeded"}}),
             )
@@ -532,6 +580,8 @@ mod tests {
             mode: Arc::new(Mutex::new(mode)),
             hits: Arc::new(AtomicUsize::new(0)),
             chain,
+            held: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         // The path stands in for an API key.
@@ -671,6 +721,88 @@ mod tests {
         // One 1 s cooldown (plus Retry-After: 1), not 2^8 s.
         assert!(rpc.retry_in().unwrap() <= Duration::from_secs(2));
         assert!(rpc.pressure() >= 1);
+    }
+
+    #[tokio::test]
+    async fn concurrent_failures_count_as_one_incident_but_extend_retry_after() {
+        let (node, url) = node("hold-429", "0x1").await;
+        let rpc = pool(&[url], 10_000);
+        let (result, initial) = tokio::join!(call(&rpc), async {
+            node.wait_until_held().await;
+            *node.mode.lock().unwrap() = "500";
+            assert!(call(&rpc).await.unwrap_err().is::<Unavailable>());
+            let initial = rpc.health()[0].cooling_until.unwrap();
+            node.release.notify_one();
+            initial
+        });
+        assert!(result.unwrap_err().is::<Unavailable>());
+        let extended = rpc.health()[0].cooling_until.unwrap();
+        assert!(extended >= initial + Duration::from_secs(50));
+        assert_eq!(rpc.health()[0].failures, 1);
+        assert_eq!(node.hits.load(Ordering::SeqCst), 2);
+        assert_eq!(rpc.pressure(), 2);
+        rpc.penalize(0, "test", None, false);
+        assert_eq!(rpc.health()[0].cooling_until, Some(extended));
+    }
+
+    #[test]
+    fn late_retry_after_invalidates_attempts_admitted_after_cooldown_expired() {
+        let rpc = pool(&["http://localhost".into()], 10_000);
+        let (old, _) = rpc.admit(0).unwrap();
+        rpc.record_failure(0, Some(old), "test", None, false);
+        rpc.health()[0].cooling_until = Some(Instant::now());
+        let (recovery, _) = rpc.admit(0).unwrap();
+        rpc.record_failure(0, Some(old), "test", Some(MAX_RETRY_AFTER), false);
+        rpc.succeed(0, recovery);
+        assert!(rpc.retry_in().is_some());
+        assert_eq!(rpc.health()[0].failures, 1);
+    }
+
+    #[tokio::test]
+    async fn an_in_flight_result_cannot_erase_a_newer_cooldown() {
+        let (node, url) = node("hold-result", "0x1").await;
+        let rpc = pool(&[url], 10_000);
+        let (result, deadline) = tokio::join!(call(&rpc), async {
+            node.wait_until_held().await;
+            *node.mode.lock().unwrap() = "429";
+            assert!(call(&rpc).await.unwrap_err().is::<Unavailable>());
+            let deadline = rpc.health()[0].cooling_until;
+            node.release.notify_one();
+            deadline
+        });
+        assert_eq!(result.unwrap(), "0x10");
+        let health = rpc.health();
+        assert_eq!(health[0].cooling_until, deadline);
+        assert_eq!(health[0].failures, 1);
+        assert!(!health[0].verified);
+    }
+
+    #[tokio::test]
+    async fn stale_chain_verification_does_not_verify_or_dispatch_a_method() {
+        let (node, url) = node("hold-chain", "0x1").await;
+        let rpc = pool(&[url], 10_000);
+        let (result, ()) = tokio::join!(call(&rpc), async {
+            node.wait_until_held().await;
+            rpc.penalize(0, "test", None, false);
+            node.release.notify_one();
+        });
+        assert!(result.unwrap_err().is::<Unavailable>());
+        assert!(!rpc.health()[0].verified);
+        assert_eq!(node.hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn failover_skips_an_endpoint_that_cooled_down_during_the_first_attempt() {
+        let (primary, a) = node("hold-500", "0x1").await;
+        let (fallback, b) = node("ok", "0x1").await;
+        let rpc = pool(&[a, b], 10_000);
+        let (result, ()) = tokio::join!(call(&rpc), async {
+            primary.wait_until_held().await;
+            rpc.penalize(1, "test", None, false);
+            primary.release.notify_one();
+        });
+        assert!(result.unwrap_err().is::<Unavailable>());
+        assert_eq!(fallback.hits.load(Ordering::SeqCst), 0);
     }
 
     #[test]

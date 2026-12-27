@@ -7,7 +7,7 @@ keywords = ["crypto", "payments", "ethereum", "webhooks", "watch-only"]
 categories = ["cryptography::cryptocurrencies", "web-programming::http-server"]
 # The published crate holds only what it builds from (no apps, CI, tests or Docker).
 include = ["/src/**", "/migrations/**", "/config/*.toml", "/contracts/deposit.creation.hex", "/contracts/factory.runtime.hex", "/README.md", "/CHANGELOG.md", "/LICENSE-*"]
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -34,7 +34,7 @@ sha2 = "=0.11.3"
 sha3 = "=0.12.0"
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 thiserror = "=2.0.21"
-tokio = { version = "=1.55.0", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
+tokio = { version = "=1.55.0", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 toml = "=1.2.3"
 tower = { version = "=0.5.3", features = ["util", "limit"] }
 tracing = "=0.1.45"
@@ -45,6 +45,7 @@ zeroize = { version = "=1.9.2", features = ["derive", "serde"] }
 [dev-dependencies]
 # Already in the tree through reqwest's gzip support; used to serve compressed test replies.
 flate2 = "=1.1.11"
+tokio = { version = "=1.55.0", features = ["test-util"] }
 
 [profile.release]
 opt-level = "z"

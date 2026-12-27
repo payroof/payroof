@@ -6,10 +6,9 @@ use std::time::Instant;
 /// Adaptive state of one chain scanner.
 #[derive(Default)]
 pub struct ScanState {
-    pub(super) last_head: Option<i64>,
-    pub(super) last_check: Option<Instant>,
-    /// `chain_state.healthy` is known to be 1, so idle polls need not write it again.
-    pub healthy_marked: bool,
+    pub(super) highest_head: Option<i64>,
+    /// Only a successful check of the committed tip can make the next idle poll cheap.
+    pub(super) verified_tip: Option<(i64, Instant)>,
     /// When to check the deployed factory again, including after a successful verification.
     pub(super) verify_after: Option<Instant>,
     /// A block the node reported but could not return yet, and since when.

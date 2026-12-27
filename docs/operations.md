@@ -114,6 +114,7 @@ keep serving existing projects: register new ones.
 
 Versions follow [SemVer](https://semver.org); changes are listed in
 [CHANGELOG.md](../CHANGELOG.md). Pushing a tag `vX.Y.Z` that matches `Cargo.toml` runs
-the release workflow: checks, crates.io [`payroof`](https://crates.io/crates/payroof),
-`ghcr.io/payroof/payroof:X.Y.Z`, then a GitHub release with the changelog section.
-Nothing is deployed automatically.
+the release workflow. After the checks and binary builds, it creates the GitHub release
+with the changelog section, then publishes [`payroof`](https://crates.io/crates/payroof)
+and builds the container images in parallel. Wait for the multi-architecture manifest
+`ghcr.io/payroof/payroof:X.Y.Z` before updating a deployment. Nothing is deployed automatically.

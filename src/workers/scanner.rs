@@ -37,7 +37,7 @@ pub(super) async fn run(app: App, chain: crate::config::Chain) {
             Ok(false) => Ok(None),
             Err(error) => Err(error),
         };
-        let pause = match &result {
+        match &result {
             Ok(outcome) => {
                 beat.beat(&app, true).await;
                 if ok == Some(false) {
@@ -46,11 +46,12 @@ pub(super) async fn run(app: App, chain: crate::config::Chain) {
                 ok = Some(true);
                 last_error.clear();
                 // Backfilling (`None`) and catching up both continue at once.
-                if outcome.as_ref().is_none_or(|o| o.behind) {
+                let pause = if outcome.as_ref().is_none_or(|o| o.behind) {
                     CATCH_UP_PAUSE
                 } else {
                     chain.poll_interval()
-                }
+                };
+                beat.sleep_healthy(&app, pause).await;
             }
             Err(error) => {
                 // Log and mark the chain unhealthy once per state or error change.
@@ -63,12 +64,10 @@ pub(super) async fn run(app: App, chain: crate::config::Chain) {
                     tracing::error!(chain=%chain.id, %error, "scanner unavailable or reorg requires review");
                 }
                 ok = Some(false);
-                state.healthy_marked = false;
                 beat.beat(&app, false).await;
-                retry_pause(&rpc, error)
+                tokio::time::sleep(retry_pause(&rpc, error)).await;
             }
-        };
-        tokio::time::sleep(pause).await;
+        }
     }
 }
 /// Waits for the earliest endpoint recovery when all are cooling down, else a fixed pause.

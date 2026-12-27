@@ -27,7 +27,7 @@ Unknown keys are rejected.
 | `registration` | Who may create a project: `"open"` (default), `"invite"` or `"closed"`; see [Registration](#registration) |
 | `invite_hashes` | SHA-256 (hex) of the one-time codes that `invite` accepts |
 | `[[chains]]` | `id` (`eip155:<n>`), `name` (display, 1-40 chars), `rpc` (a URL or a list of URLs, see [RPC endpoints](#rpc-endpoints)), `confirmations`, optional `poll_interval_ms`, optional `max_concurrency`, optional `start_height` (default: the head at first run), optional `create2_factory` |
-| `[[chains.assets]]` | `id` (`eip155:<n>/slip44:<coin>` or `eip155:<n>/erc20:<contract>`), `kind`, `symbol`, `decimals`, `retain_minimum` |
+| `[[chains.assets]]` | `id` (`eip155:<n>/slip44:<coin>` or `eip155:<n>/erc20:<contract>`), `kind`, `symbol`, `decimals`, `retain_minimum`. At most one `native` asset per chain. |
 | `[addresses]` | How long unpaid addresses are watched and how many there may be; see [Addresses](#addresses) |
 | `[create2]` | The fee of deposit contracts; see [Deposit contracts](#deposit-contracts) |
 | `[projects."prj_..."]` | Settings of one project; see [Projects](#projects) |

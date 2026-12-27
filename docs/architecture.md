@@ -72,6 +72,20 @@ Before a chain is scanned: its start height is saved (only then is it offered in
 deposit factory is verified on chain, and every existing record is watched on it, in batches
 that resume after a restart.
 
+## Scanning a window
+
+The scanner checks the last committed block against a node that has reached its height.
+A lower head or missing block is not evidence of a reorg. Only a different hash **at the
+same height** can cause a rewind. While idle, the scanner reuses a successful check for
+up to 30 seconds.
+
+Block and log requests share the chain's concurrency limit. The scanner keeps the headers
+and potential payments, not the full transaction lists. It follows `parentHash` from the
+checkpoint, re-queries conflicting log ranges by block hash and looks up all recipients
+in `watched` together. A native payment needs a receipt for that transaction in that block:
+`0x1` succeeded, `0x0` failed. A missing or inconsistent receipt delays the scan rather
+than losing the payment. The scanner checks the window's last hash again before committing.
+
 ## Transfers
 
 ```text
@@ -116,8 +130,7 @@ are kept in counters that change in the same transaction as the rows they count.
 fails a whole transaction: the scanner does not advance and `PUT` returns no address.
 
 Every per-block, per-request, per-tick and cleanup query is served by an index and does bounded
-work (`tests/query_plans.rs`). Per block the scanner looks up all recipients of a window with
-one query on `watched`. SQLite runs in WAL mode with `synchronous=FULL`, a bounded pool and
+work (`tests/query_plans.rs`). SQLite runs in WAL mode with `synchronous=FULL`, a bounded pool and
 page cache, incremental auto-vacuum and a size-limited WAL; see [`src/db.rs`](../src/db.rs).
 
 ## Source layout

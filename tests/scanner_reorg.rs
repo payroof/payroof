@@ -35,6 +35,9 @@ fn block(n: u64, hash_id: u64, parent: u64, transactions: Vec<Value>) -> Value {
 fn native(tx: u64) -> Value {
     json!({"hash":hash(tx),"from":PAYER,"to":ADDRESS,"value":AMOUNT_HEX})
 }
+fn receipt(tx: u64, block_id: u64) -> Value {
+    json!({"status":"0x1","transactionHash":hash(tx),"blockHash":hash(block_id)})
+}
 fn log(tx: u64, block_id: u64, contract: &str) -> Value {
     json!({"address":contract,"blockHash":hash(block_id),"transactionHash":hash(tx),"logIndex":"0x0","removed":false,"topics":[TOPIC,hash(0),format!("0x{}{}", "0".repeat(24), &ADDRESS[2..])],"data":format!("0x{:0>64}",&AMOUNT_HEX[2..])})
 }
@@ -49,6 +52,9 @@ struct RpcData {
     ignore_log_filters: bool,
     /// Widest `fromBlock..toBlock` range a node accepts (a provider's limit), if any.
     max_log_range: Option<u64>,
+    /// When enabled, hold requests briefly to measure overlap across RPC methods.
+    peak_requests: Option<usize>,
+    active_requests: usize,
 }
 struct FakeRpc {
     data: Arc<Mutex<RpcData>>,
@@ -69,12 +75,14 @@ impl FakeRpc {
                 (1, block(1, 1, 0, vec![native(100)])),
                 (2, block(2, 2, 1, vec![])),
             ]),
-            receipts: BTreeMap::from([(hash(100), json!({"status":"0x1","blockHash":hash(1)}))]),
+            receipts: BTreeMap::from([(hash(100), receipt(100, 1))]),
             logs: vec![log(200, 1, TOKEN)],
             calls: vec![],
             canonical_override: None,
             ignore_log_filters: false,
             max_log_range: None,
+            peak_requests: None,
+            active_requests: 0,
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -91,6 +99,20 @@ async fn reply(
     RpcState(data): RpcState<Arc<Mutex<RpcData>>>,
     Json(request): Json<Value>,
 ) -> Json<Value> {
+    let measure = {
+        let mut data = data.lock().unwrap();
+        if let Some(peak) = data.peak_requests {
+            data.active_requests += 1;
+            data.peak_requests = Some(peak.max(data.active_requests));
+            true
+        } else {
+            false
+        }
+    };
+    if measure {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        data.lock().unwrap().active_requests -= 1;
+    }
     let mut data = data.lock().unwrap();
     data.calls.push(request.clone());
     let result = match request["method"].as_str().unwrap() {
@@ -406,8 +428,7 @@ async fn unconfigured_tokens_removed_logs_and_failed_receipts_do_not_match() {
         let mut data = rpc.data.lock().unwrap();
         data.head = 2;
         data.blocks.insert(2, block(2, 2, 1, vec![native(101)]));
-        data.receipts
-            .insert(hash(101), json!({"status":"0x1","blockHash":hash(2)}));
+        data.receipts.insert(hash(101), receipt(101, 2));
         data.logs = vec![log(204, 2, TOKEN)];
     }
     step(&app).await.unwrap();
@@ -416,12 +437,80 @@ async fn unconfigured_tokens_removed_logs_and_failed_receipts_do_not_match() {
         let mut data = rpc.data.lock().unwrap();
         data.head = 3;
         data.blocks.insert(3, block(3, 3, 2, vec![native(102)]));
-        data.receipts
-            .insert(hash(102), json!({"status":"0x1","blockHash":hash(3)}));
+        data.receipts.insert(hash(102), receipt(102, 3));
         data.logs = vec![log(205, 3, TOKEN)];
     }
     step(&app).await.unwrap();
     assert_eq!(count(&app, "transfers").await, 4);
+}
+
+#[tokio::test]
+async fn incomplete_or_mismatched_receipts_cannot_advance_the_checkpoint() {
+    let rpc = FakeRpc::start().await;
+    let app = app(&rpc, None).await;
+    seed(&app).await;
+    let mut invalid = receipt(100, 1);
+    invalid["status"] = json!("0x2");
+    for bad in [
+        Value::Null,
+        json!({"blockHash":hash(1), "transactionHash":hash(100)}),
+        invalid,
+        receipt(101, 1),
+        receipt(100, 2),
+    ] {
+        rpc.data.lock().unwrap().receipts.insert(hash(100), bad);
+        assert!(step(&app).await.is_err());
+        assert_eq!(next(&app).await, 1);
+        assert_eq!(count(&app, "transfer_events").await, 0);
+    }
+    rpc.data
+        .lock()
+        .unwrap()
+        .receipts
+        .insert(hash(100), receipt(100, 1));
+    step(&app).await.unwrap();
+    assert_eq!(next(&app).await, 2);
+    assert_eq!(states(&app).await, ["seen", "seen"]);
+}
+
+#[tokio::test]
+async fn a_wrong_block_number_is_neither_a_payment_nor_a_reorg() {
+    let rpc = FakeRpc::start().await;
+    let app = app(&rpc, None).await;
+    seed(&app).await;
+    let original = rpc
+        .data
+        .lock()
+        .unwrap()
+        .blocks
+        .insert(1, block(2, 2, 1, vec![]))
+        .unwrap();
+    assert!(
+        step(&app)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("unexpected block number")
+    );
+    assert_eq!(next(&app).await, 1);
+    rpc.data.lock().unwrap().blocks.insert(1, original);
+    step(&app).await.unwrap();
+
+    rpc.data
+        .lock()
+        .unwrap()
+        .blocks
+        .insert(1, block(2, 2, 1, vec![]));
+    assert!(
+        step(&app)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("unexpected block number")
+    );
+    assert_eq!(next(&app).await, 2);
+    assert_eq!(states(&app).await, ["seen", "seen"]);
+    assert_eq!(count(&app, "transfer_events").await, 2);
 }
 
 #[tokio::test]
@@ -498,8 +587,7 @@ async fn unconfirmed_reorg_retracts_every_delivered_or_pending_seen_then_rescans
         let mut data = rpc.data.lock().unwrap();
         data.head = 2;
         data.blocks.insert(2, block(2, 12, 11, vec![native(101)]));
-        data.receipts
-            .insert(hash(101), json!({"status":"0x1","blockHash":hash(12)}));
+        data.receipts.insert(hash(101), receipt(101, 12));
         data.logs = vec![log(201, 12, TOKEN)];
     }
     step(&app).await.unwrap();
@@ -564,8 +652,7 @@ async fn a_transfer_seen_orphaned_seen_again_and_confirmed_emits_each_transition
         let mut data = rpc.data.lock().unwrap();
         data.head = 2;
         data.blocks.insert(2, block(2, 12, 11, vec![native(100)]));
-        data.receipts
-            .insert(hash(100), json!({"status":"0x1","blockHash":hash(12)}));
+        data.receipts.insert(hash(100), receipt(100, 12));
     }
     step(&app).await.unwrap();
     assert_eq!(states(&app).await, vec!["seen"]);
@@ -621,13 +708,21 @@ async fn confirmed_reorg_fails_closed_without_changing_events_or_checkpoint() {
         .unwrap()
         .blocks
         .insert(1, block(1, 11, 0, vec![]));
-    assert!(
-        step(&app)
+    // Use a long-lived scanner: the idle shortcut must not hide the second failure.
+    let chain = &app.config.chains[0];
+    let client = scanner::rpc::Rpc::new(chain).unwrap();
+    let mut state = scanner::ScanState::default();
+    for _ in 0..2 {
+        let error = scanner::scan(&app, chain, &client, &mut state, 1)
             .await
-            .unwrap_err()
-            .to_string()
-            .contains("reorg crosses confirmed transfer")
-    );
+            .err()
+            .expect("a confirmed reorg must keep failing");
+        assert!(
+            error
+                .to_string()
+                .contains("reorg crosses confirmed transfer")
+        );
+    }
     assert_eq!(states(&app).await, vec!["confirmed", "confirmed"]);
     assert_eq!(next(&app).await, 2);
     assert_eq!(count(&app, "chain_blocks").await, 1);
@@ -876,6 +971,33 @@ async fn full_transactions_are_requested_only_when_a_native_asset_is_watched() {
 }
 
 #[tokio::test]
+async fn a_fallback_behind_the_checkpoint_cannot_orphan_a_payment() {
+    let rpc = FakeRpc::start().await;
+    let app = app(&rpc, None).await;
+    seed(&app).await;
+    step(&app).await.unwrap();
+    {
+        let mut data = rpc.data.lock().unwrap();
+        data.head = 0;
+        data.blocks.remove(&1);
+    }
+    step(&app).await.unwrap();
+    assert_eq!(next(&app).await, 2);
+    assert_eq!(states(&app).await, ["seen", "seen"]);
+    assert_eq!(count(&app, "webhook_deliveries").await, 2);
+
+    // A replacement at the actual height, in contrast, proves the reorg.
+    {
+        let mut data = rpc.data.lock().unwrap();
+        data.head = 1;
+        data.blocks.insert(1, block(1, 11, 0, vec![]));
+    }
+    step(&app).await.unwrap();
+    assert_eq!(next(&app).await, 1);
+    assert_eq!(states(&app).await, ["orphaned", "orphaned"]);
+}
+
+#[tokio::test]
 async fn a_lagging_node_is_ignored_and_a_dead_primary_fails_over() {
     let rpc = FakeRpc::start().await;
     let app = app(&rpc, None).await;
@@ -1000,14 +1122,31 @@ async fn catch_up_app(rpc: &FakeRpc) -> App {
 }
 
 #[tokio::test]
+async fn blocks_and_logs_share_the_configured_rpc_budget() {
+    for limit in [1, 2] {
+        let rpc = FakeRpc::start().await;
+        let app = catch_up_app(&rpc).await;
+        let mut chain = app.config.chains[0].clone();
+        chain.max_concurrency = Some(limit);
+        let client = scanner::rpc::Rpc::new(&chain).unwrap();
+        rpc.data.lock().unwrap().peak_requests = Some(0);
+        scanner::scan(&app, &chain, &client, &mut Default::default(), 8)
+            .await
+            .unwrap();
+        assert_eq!(next(&app).await, 9);
+        assert_eq!(getlogs(&rpc), (1, 0));
+        assert_eq!(rpc.data.lock().unwrap().peak_requests, Some(limit));
+    }
+}
+
+#[tokio::test]
 async fn range_catch_up_observes_150_blocks_in_two_steps() {
     let rpc = FakeRpc::start().await;
     let app = catch_up_app(&rpc).await;
     {
         let mut data = rpc.data.lock().unwrap();
         data.blocks.insert(10, block(10, 10, 9, vec![native(100)]));
-        data.receipts
-            .insert(hash(100), json!({"status":"0x1","blockHash":hash(10)}));
+        data.receipts.insert(hash(100), receipt(100, 10));
         // Deep in the range, and inside the live margin next to the head.
         data.logs = vec![log_at(200, 20, 20), log_at(201, 149, 149)];
     }
@@ -1091,6 +1230,30 @@ async fn range_logs_with_a_foreign_block_hash_are_replaced_by_the_blocks_own_log
         .map(|c| &c["params"][0]["blockHash"])
         .collect();
     assert!(asked.contains(&&json!(hash(20))) && asked.contains(&&json!(hash(30))));
+}
+
+#[tokio::test]
+async fn a_removed_range_log_forces_a_fresh_query_on_the_actual_branch() {
+    let rpc = FakeRpc::start().await;
+    let app = catch_up_app(&rpc).await;
+    {
+        let mut data = rpc.data.lock().unwrap();
+        let mut removed = log_at(200, 20, 999);
+        removed["removed"] = json!(true);
+        // Only the by-hash query knows about the replacement payment.
+        data.logs = vec![removed, log(201, 20, TOKEN)];
+    }
+    let chain = &app.config.chains[0];
+    let client = scanner::rpc::Rpc::new(chain).unwrap();
+    scanner::scan(&app, chain, &client, &mut Default::default(), 25)
+        .await
+        .unwrap();
+    assert_eq!(getlogs(&rpc), (1, 1));
+    let txs: Vec<String> = sqlx::query_scalar("SELECT transaction_id FROM transfers")
+        .fetch_all(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(txs, [hash(201)]);
 }
 
 #[tokio::test]
@@ -1305,8 +1468,7 @@ async fn every_receiver_with_a_live_seen_is_retracted_even_when_the_latest_seen_
         let mut data = rpc.data.lock().unwrap();
         data.head = 2;
         data.blocks.insert(2, block(2, 12, 11, vec![native(100)]));
-        data.receipts
-            .insert(hash(100), json!({"status":"0x1","blockHash":hash(12)}));
+        data.receipts.insert(hash(100), receipt(100, 12));
     }
     step(&app).await.unwrap();
     assert_eq!(states(&app).await, vec!["seen"]);
