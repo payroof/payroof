@@ -209,6 +209,7 @@ async fn app(rpc: &FakeRpc, database: Option<&std::path::Path>) -> App {
         Zeroizing::new([1; 32]),
         Zeroizing::new([2; 32]),
         Zeroizing::new("3".repeat(64)),
+        None,
     ))
 }
 /// One `bip32` project whose record `order` is watched at [`ADDRESS`].

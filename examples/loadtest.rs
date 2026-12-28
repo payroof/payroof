@@ -311,6 +311,7 @@ async fn measure(path: &str) -> anyhow::Result<()> {
         Zeroizing::new([1; 32]),
         Zeroizing::new([2; 32]),
         Zeroizing::new("3".repeat(64)),
+        None,
     ));
     for chain in &app.config.chains {
         app.factories.confirm(

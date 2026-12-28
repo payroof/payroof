@@ -3,7 +3,7 @@
 //! A receiver that refuses an event delays only that event and its successors. One that is
 //! unavailable is paused and probed with a different due event each time, so one event that
 //! makes it time out cannot starve the others.
-use super::{queue, ssrf};
+use super::{queue, relay::Envelope, ssrf};
 use crate::{App, security::secret::open, time::now};
 use futures_util::{StreamExt, stream};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
@@ -183,7 +183,8 @@ async fn attempt(app: &App, receiver: &SqliteRow, delivery: Delivery) -> anyhow:
     let answer = Answer::of(
         send(app, receiver.get("url"), &delivery, &secret, timestamp)
             .await
-            .ok(),
+            .ok()
+            .flatten(),
     );
     let mut tx = crate::db::write(&app.db).await?;
     settle(&mut tx, &delivery, attempts, answer).await?;
@@ -193,27 +194,36 @@ async fn attempt(app: &App, receiver: &SqliteRow, delivery: Delivery) -> anyhow:
     Ok(!matches!(answer, Answer::Unavailable(_)))
 }
 
+/// The receiver's status, or none if it did not answer.
 async fn send(
     app: &App,
     url: &str,
     delivery: &Delivery,
     secret: &[u8; 32],
     timestamp: i64,
-) -> anyhow::Result<u16> {
-    let http = ssrf::webhook_client(url, app.config.development, app.attempt_timeout).await?;
-    let response = http
-        .post(url)
-        .header("content-type", "application/json")
-        .header("payroof-id", &delivery.event)
-        .header("payroof-timestamp", timestamp)
-        .header(
-            "payroof-signature",
-            crate::crypto::webhook::sign_webhook(secret, timestamp, delivery.body.as_bytes()),
-        )
-        .body(delivery.body.clone())
-        .send()
-        .await?;
-    Ok(response.status().as_u16())
+) -> anyhow::Result<Option<u16>> {
+    let signature =
+        crate::crypto::webhook::sign_webhook(secret, timestamp, delivery.body.as_bytes());
+    let headers = [
+        ("content-type", "application/json".to_string()),
+        ("payroof-id", delivery.event.clone()),
+        ("payroof-timestamp", timestamp.to_string()),
+        ("payroof-signature", signature),
+    ];
+    if let Some(relay) = &app.relay {
+        let envelope = Envelope {
+            url: url.into(),
+            headers: headers.map(|(name, value)| (name.into(), value)).into(),
+            body: delivery.body.clone(),
+        };
+        return relay.post(&envelope, app.attempt_timeout).await;
+    }
+    let (client, url) = ssrf::client(url, app.config.development, app.attempt_timeout).await?;
+    let mut request = client.post(url).body(delivery.body.clone());
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    Ok(Some(request.send().await?.status().as_u16()))
 }
 
 async fn settle(

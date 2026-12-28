@@ -1,0 +1,12 @@
+# The webhook relay on Cloudflare Workers. See docs/operations.md.
+name = "webhook-relay"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+# Receivers are always reached over the public internet, also those in the same account.
+compatibility_flags = ["global_fetch_strictly_public"]
+workers_dev = true
+preview_urls = false
+
+# Requests are not logged: they hold webhook bodies.
+[observability]
+enabled = false

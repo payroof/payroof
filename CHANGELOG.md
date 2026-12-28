@@ -3,6 +3,22 @@
 All notable changes to this project are documented in this file. The format is based
 on Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [0.13.0] - 2026-12-28
+
+The API under `/v1`, the webhook format and the database schema are unchanged from 0.12.0.
+
+### Added
+
+- Webhooks can go through a relay, so that receivers do not learn the server's IP address. Set
+  `relay` and `PAYROOF_RELAY_TOKEN`. The relay is a Cloudflare Worker (`relay/`) or the new
+  command `payroof relay` on another machine. Without `relay`, webhooks are sent directly as
+  before.
+
+### Fixed
+
+- A webhook receiver given as a public IPv6 address is reached. Its brackets were taken for a
+  part of the name.
+
 ## [0.12.0] - 2026-12-28
 
 The API under `/v1`, the webhook format and the database schema are unchanged from 0.11.0.

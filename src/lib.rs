@@ -39,6 +39,8 @@ pub struct State {
     pub factories: scanner::VerifiedFactories,
     pub disk: storage::Disk,
     pub attempt_timeout: Duration,
+    /// What webhooks are sent through; none sends them directly.
+    pub relay: Option<delivery::relay::Relay>,
 }
 impl State {
     pub fn new(
@@ -47,6 +49,7 @@ impl State {
         cursor_key: Zeroizing<[u8; 32]>,
         master: Zeroizing<[u8; 32]>,
         altcha_key: Zeroizing<String>,
+        relay: Option<delivery::relay::Relay>,
     ) -> Self {
         let disk = storage::Disk::new(&config.database, config.addresses.min_free_bytes);
         Self {
@@ -61,13 +64,16 @@ impl State {
             factories: Default::default(),
             disk,
             attempt_timeout: ATTEMPT_TIMEOUT,
+            relay,
         }
     }
 }
 /// Shared handle to [`State`].
 pub type App = Arc<State>;
-/// Opens the database and loads the three keys from the environment; they must all differ.
+/// Opens the database and loads the keys from the environment; the three that are always
+/// needed must all differ.
 pub async fn startup(config: config::Config) -> anyhow::Result<App> {
+    let relay = delivery::relay::Relay::from_env(config.relay.as_deref())?;
     let db = db::connect(&config.database).await?;
     startup::prepare(&db, &config).await?;
     let key = security::secret::env_key("PAYROOF_ALTCHA_KEY")?;
@@ -77,6 +83,7 @@ pub async fn startup(config: config::Config) -> anyhow::Result<App> {
         security::secret::env_key("PAYROOF_CURSOR_KEY")?,
         security::secret::env_key("PAYROOF_MASTER_KEY")?,
         Zeroizing::new(hex::encode(*key)),
+        relay,
     ));
     anyhow::ensure!(
         *app.cursor_key != *app.master

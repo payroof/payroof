@@ -42,6 +42,8 @@ pub struct Config {
     pub retention: Retention,
     #[serde(default)]
     pub trusted_proxies: Vec<crate::security::trusted_proxy::Cidr>,
+    /// Sends webhooks through this relay (see [`crate::delivery::relay`]). Omitted: directly.
+    pub relay: Option<String>,
 }
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -155,6 +157,22 @@ fn check_origin(raw: &str, development: bool) -> anyhow::Result<()> {
     );
     Ok(())
 }
+/// A relay's URL. It is never shown in an error: its path may be meant to stay private.
+fn check_relay(raw: &str, development: bool) -> anyhow::Result<()> {
+    let url = url::Url::parse(raw).map_err(|_| anyhow::anyhow!("relay is not a URL"))?;
+    anyhow::ensure!(
+        url.scheme() == "https" || (development && url.scheme() == "http"),
+        "relay must be an HTTPS URL"
+    );
+    anyhow::ensure!(
+        url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "relay must not hold a login, a query or a fragment"
+    );
+    Ok(())
+}
 impl Config {
     /// The server's origin, then its aliases, without trailing slashes.
     pub fn origins(&self) -> impl Iterator<Item = &str> {
@@ -173,6 +191,9 @@ impl Config {
         let c = self;
         for origin in std::iter::once(&c.origin).chain(&c.origin_aliases) {
             check_origin(origin, c.development)?;
+        }
+        if let Some(relay) = &c.relay {
+            check_relay(relay, c.development)?;
         }
         c.limits.validate()?;
         c.retention.validate()?;
@@ -294,6 +315,23 @@ mod tests {
         std::fs::write(&path, source.replacen("https://", "http://", 2)).unwrap();
         assert!(Config::load(path.to_str().unwrap()).is_err());
         std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn a_relay_is_optional_and_https() {
+        let mut config: Config =
+            toml::from_str(include_str!("../../config/payroof.example.toml")).unwrap();
+        assert!(config.relay.is_none());
+        for (relay, ok) in [
+            ("https://relay.example.com", true),
+            ("https://relay.example.com/webhooks", true),
+            ("http://relay.example.com", false),
+            ("https://user:pw@relay.example.com", false),
+            ("https://relay.example.com/?token=x", false),
+            ("relay.example.com", false),
+        ] {
+            config.relay = Some(relay.into());
+            assert_eq!(config.validate().is_ok(), ok, "{relay}");
+        }
     }
     fn chain_from(rpc: &str, extra: &str) -> Result<Chain, toml::de::Error> {
         toml::from_str(&format!(

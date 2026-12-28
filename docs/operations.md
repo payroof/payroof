@@ -33,6 +33,53 @@ mounted at `/etc/payroof/payroof.toml`.
 - `SIGTERM` turns readiness off, drains HTTP requests, then stops the workers.
 - The schema is applied at startup from [`migrations/`](../migrations).
 
+## Hide the server address
+
+Anyone who can create a project can name a webhook receiver, and a receiver sees the address
+that calls it. Behind a CDN or DDoS protection this gives away the address you hide. A **relay**
+makes the calls from somewhere else. It is off by default; without a hidden address you do not
+need one.
+
+Make a token with `openssl rand -hex 32`, then run the relay in one of two places.
+
+**Cloudflare Workers**, with no server to look after:
+
+```sh
+cd relay
+npx wrangler deploy
+npx wrangler secret put RELAY_TOKEN   # paste the token
+```
+
+**Another machine**, with the image you already use, behind a reverse proxy that adds HTTPS:
+
+```sh
+docker run -d --name payroof-relay --restart unless-stopped --read-only --cap-drop ALL \
+  -p 127.0.0.1:8080:8080 -e PAYROOF_RELAY_TOKEN ghcr.io/payroof/payroof:<version> relay
+```
+
+Then set `relay` to its URL in the configuration and `PAYROOF_RELAY_TOKEN` in the environment of
+the server, and restart it.
+
+- Events, signatures, retries and their timing stay the same.
+- If the relay fails, events wait and are retried. They are never sent directly instead. The log
+  says `webhook relay failed`.
+- The relay sees the bodies of webhooks, so run it yourself. It stores and logs none, and cannot
+  forge an event: the signing secrets stay on the server.
+- With a relay the server does not resolve receivers' names either. A name that leads to a
+  private network is refused by the relay when it is called, not when the webhook is created.
+- RPC providers still see the server's address. Only you choose them.
+- An address that was public before stays in DNS archives and in the logs of earlier receivers.
+  Change it after you turn the relay on.
+
+Other programs can share the relay. `POST` to its URL with `Authorization: Bearer <token>`:
+
+```json
+{"url": "https://shop.example/hook", "headers": {"content-type": "application/json"}, "body": "{}"}
+```
+
+It answers `200` with `{"status": 204}`, the receiver's status, or `{"status": null}` if the
+receiver cannot be reached or may not be. Any other status is a failure of the relay itself.
+
 ## RPC providers and rate limits
 
 Public RPCs rate limit shared clients. List several endpoints per chain (see

@@ -156,6 +156,18 @@ confirmations = 12
   endpoints) for a fast node. Expect roughly `max_concurrency / latency` blocks per second
   (about 30-50 per second on remote endpoints at the default).
 
+## Webhook relay
+
+By default webhooks go straight to their receivers, which therefore see this server's IP
+address. `relay` sends them through a service of yours instead:
+
+```toml
+relay = "https://relay.example.com"
+```
+
+It must be HTTPS, and `PAYROOF_RELAY_TOKEN` must be set. [Hide the server
+address](operations.md#hide-the-server-address) shows how to run one.
+
 ## Limits
 
 Defaults (all validated at startup; a zero, negative or excessive value is rejected):
@@ -199,6 +211,7 @@ Payroof is not a payment archive: keep your order and payment history in your ow
 | `PAYROOF_MASTER_KEY` | Encrypts webhook secrets at rest |
 | `PAYROOF_CURSOR_KEY` | Authenticates pagination cursors |
 | `PAYROOF_ALTCHA_KEY` | Signs proof-of-work challenges |
+| `PAYROOF_RELAY_TOKEN` | The token shared with the relay. Set it only together with `relay` |
 | `RUST_LOG` | Log filter, e.g. `info` (JSON logs on stdout) |
 
 Each key is 32 random bytes in hex (`openssl rand -hex 32`). Keep them, and the

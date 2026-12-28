@@ -629,6 +629,7 @@ or stack traces. Request IDs support log correlation.
 * Production requires HTTPS origin/RPCs. Webhooks require HTTPS on port 443,
   public DNS addresses, no credentials/fragments, no redirects/proxy inheritance;
   every attempt validates DNS and pins the connection addresses against rebinding.
+  An operator may send webhooks through a relay, which applies the same rules.
 * Only configured native/ERC20 assets are scanned. Worker state and observed transfers
   are durable in SQLite. Canonical block checks handle reorgs.
 * Public proof-of-work, durable replay protection, bounded bodies/concurrency,

@@ -25,6 +25,9 @@ database = "sqlite:///data/payroof.db"
 development = false
 # Only list CIDRs of reverse proxies you operate. Other forwarding headers are ignored.
 trusted_proxies = []
+# Webhooks are sent directly, so receivers see this server's address. To hide it, send them
+# through a relay of yours (docs/operations.md); PAYROOF_RELAY_TOKEN must then be set.
+# relay = "https://relay.example.com"
 # Who may create a project: "open", "invite" or "closed". For "invite", run `payroof invite`
 # and list the printed hashes; each code creates one project.
 registration = "open"

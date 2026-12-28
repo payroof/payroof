@@ -105,6 +105,7 @@ pub fn state(db: sqlx::SqlitePool, config: Config) -> State {
         Zeroizing::new([1; 32]),
         Zeroizing::new([2; 32]),
         Zeroizing::new("3".repeat(64)),
+        None,
     )
 }
 

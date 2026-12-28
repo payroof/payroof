@@ -1,5 +1,5 @@
-//! The `payroof` binary: the server, the `invite` command and the `healthcheck` command the
-//! container image runs.
+//! The `payroof` binary: the server, the webhook `relay`, the `invite` command and the
+//! `healthcheck` command the container image runs.
 use payroof::{App, config::Config};
 use std::sync::atomic::Ordering;
 #[tokio::main]
@@ -16,6 +16,9 @@ async fn main() -> anyhow::Result<()> {
         .json()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
+    if first.as_deref() == Some("relay") {
+        return relay(&args.next().unwrap_or("0.0.0.0:8080".into())).await;
+    }
     let path = first.unwrap_or_else(|| "config/payroof.local.toml".into());
     let app = payroof::startup(Config::load(&path)?).await?;
     let listener = tokio::net::TcpListener::bind(app.config.bind).await?;
@@ -35,6 +38,16 @@ async fn main() -> anyhow::Result<()> {
     }
     app.db.close().await;
     Ok(result?)
+}
+/// `relay [ADDRESS]`: sends the webhooks of servers that hold the same token, so that receivers
+/// see this machine's address. It needs no configuration file and stores nothing.
+async fn relay(address: &str) -> anyhow::Result<()> {
+    let token = payroof::security::secret::env_key(payroof::delivery::relay::TOKEN)?;
+    let listener = tokio::net::TcpListener::bind(address).await?;
+    axum::serve(listener, payroof::delivery::relay::router(token, false))
+        .with_graceful_shutdown(terminated())
+        .await?;
+    Ok(())
 }
 /// `invite`: a new one-time registration code, and the hash to put into `invite_hashes`.
 fn invite() -> anyhow::Result<()> {

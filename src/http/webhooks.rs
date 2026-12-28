@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     App,
+    delivery::ssrf,
     domain::access::Permission,
     security::secret::{id, seal},
     time::{now, rfc},
@@ -55,6 +56,17 @@ fn validate(events: &[String]) -> Result<()> {
 pub fn aad(id: &str) -> String {
     format!("payroof:v1:webhook:{id}:secret")
 }
+/// Whether the URL may be a receiver. With a relay its name is not resolved here: the lookup
+/// would show the name's owner which network this server is in. The relay refuses private ones.
+async fn reachable(app: &App, url: &str) -> anyhow::Result<()> {
+    let development = app.config.development;
+    if app.relay.is_some() {
+        ssrf::check(url, development)?;
+    } else {
+        ssrf::client(url, development, app.attempt_timeout).await?;
+    }
+    Ok(())
+}
 /// `POST /v1/webhooks`: subscribes a URL; the secret is shown once.
 pub async fn create(
     State(app): State<App>,
@@ -63,14 +75,12 @@ pub async fn create(
 ) -> Result<(StatusCode, Json<CreatedWebhook>)> {
     let a = auth::auth(&app, &h, Some(Permission::Webhooks)).await?;
     validate(&b.events)?;
-    crate::delivery::ssrf::validate_webhook(&b.url, app.config.development)
-        .await
-        .map_err(|_| {
-            // Not the exact reason: it would tell what a private name resolves to.
-            Error::bad("invalid_webhook_url").because(
-                "url: expected a public HTTPS URL on port 443 without credentials or a fragment",
-            )
-        })?;
+    reachable(&app, &b.url).await.map_err(|_| {
+        // Not the exact reason: it would tell what a private name resolves to.
+        Error::bad("invalid_webhook_url").because(
+            "url: expected a public HTTPS URL on port 443 without credentials or a fragment",
+        )
+    })?;
     let mut tx = crate::db::write(&app.db).await?;
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM webhooks WHERE project_id=?")
         .bind(a.project_id)

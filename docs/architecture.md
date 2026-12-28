@@ -144,7 +144,8 @@ page cache, incremental auto-vacuum and a size-limited WAL; see [`src/db.rs`](..
 | `src/security` | rate limits, trusted proxies, secrets |
 | `src/http` | routes; `guard` is the middleware (limits, errors, headers), `health` the probes |
 | `src/scanner` | `start` (chain start-up), `window` (one scan step), `fetch`, `parse`, `commit`, `rewind`, `events`, `state`, `rpc` |
-| `src/delivery` | `queue` (what to send), `worker` (sending, back-off), `ssrf` (target guard) |
+| `src/delivery` | `queue` (what to send), `worker` (sending, back-off), `relay` (sending from another address), `ssrf` (target guard) |
+| `relay/` | the relay as a Cloudflare Worker |
 | `src/maintenance` | `lifecycle` (expiry and deletion), `stats`, retention |
 | `src/workers` | scanner loop, delivery loop, maintenance loop, heartbeats |
 | `src/startup.rs`, `src/storage.rs` | database preparation, the disk reserve |

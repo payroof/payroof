@@ -346,3 +346,98 @@ async fn a_corrupt_delivery_fails_alone() {
     );
     assert_eq!(number(&app, UNFINISHED).await, 0);
 }
+
+const RELAY_TOKEN: [u8; 32] = [7; 32];
+/// A running `payroof relay` that may reach this machine, and its URL.
+async fn relay() -> String {
+    let router = delivery::relay::router(zeroize::Zeroizing::new(RELAY_TOKEN), true);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    url
+}
+fn send_through(app: &mut App, url: &str, token: &[u8; 32]) {
+    Arc::get_mut(app).unwrap().relay = Some(delivery::relay::Relay::new(url, token).unwrap());
+}
+
+#[tokio::test]
+async fn a_relay_carries_the_signed_event_and_the_receivers_answer() {
+    let mut app = delivery_app().await;
+    let (url, receiver) = receiver().await;
+    send_through(&mut app, &relay().await, &RELAY_TOKEN);
+    webhook(&app, "wh", &url).await;
+    receiver
+        .lock()
+        .unwrap()
+        .replies
+        .insert("evt_1".into(), Reply::Status(400));
+    queue(&app, "tr_1", "seen", "evt_1").await;
+    queue(&app, "tr_2", "seen", "evt_2").await;
+    tick(&app).await;
+    assert_eq!(ids(&receiver), ["evt_1", "evt_2"]);
+    let seen = receiver.lock().unwrap().seen.clone();
+    assert_eq!(seen[1].1, "{\"id\":\"evt_2\"}");
+    assert!(seen[1].2.starts_with("v1="));
+    // The refusal is the receiver's own, so only that event waits.
+    let status = "SELECT last_status FROM webhook_deliveries WHERE event_id='evt_1'";
+    assert_eq!(number(&app, status).await, 400);
+    assert_eq!(number(&app, UNFINISHED).await, 1);
+    assert_eq!(number(&app, "SELECT failures FROM webhooks").await, 0);
+}
+
+#[tokio::test]
+async fn an_event_is_never_sent_directly_when_the_relay_fails() {
+    let mut app = delivery_app().await;
+    let (url, receiver) = receiver().await;
+    webhook(&app, "wh", &url).await;
+    queue(&app, "tr_1", "seen", "evt_1").await;
+    let relay = relay().await;
+    for (relay, token) in [("http://127.0.0.1:1", RELAY_TOKEN), (&*relay, [8; 32])] {
+        send_through(&mut app, relay, &token);
+        tick(&app).await;
+        assert!(ids(&receiver).is_empty());
+        assert_eq!(number(&app, UNFINISHED).await, 1);
+        advance(&app, 3601).await;
+    }
+    // Once the relay works again the event arrives.
+    send_through(&mut app, &relay, &RELAY_TOKEN);
+    tick(&app).await;
+    assert_eq!(ids(&receiver), ["evt_1"]);
+    assert_eq!(number(&app, UNFINISHED).await, 0);
+}
+
+#[tokio::test]
+async fn a_relay_serves_only_its_token_and_only_public_receivers() {
+    let (url, receiver) = receiver().await;
+    let open = relay().await;
+    let client = reqwest::Client::new();
+    let token = hex::encode(RELAY_TOKEN);
+    let envelope = serde_json::json!({"url":url,"headers":{"payroof-id":"evt_1"},"body":""});
+    let send = |relay: &str, token: &str, body: String| {
+        client.post(relay).bearer_auth(token).body(body).send()
+    };
+    for (token, body, status) in [
+        ("", envelope.to_string(), 401),
+        (&*"08".repeat(32), envelope.to_string(), 401),
+        (&*token, "not json".into(), 400),
+        (
+            &*token,
+            serde_json::json!({"url":url,"headers":{"bad name":"x"},"body":""}).to_string(),
+            400,
+        ),
+        (&*token, "x".repeat(256 * 1024 + 1), 413),
+    ] {
+        assert_eq!(send(&open, token, body).await.unwrap().status(), status);
+    }
+    // As it runs in production, a receiver on its own machine is out of reach.
+    let router = delivery::relay::router(zeroize::Zeroizing::new(RELAY_TOKEN), false);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let strict = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let answer = send(&strict, &token, envelope.to_string()).await.unwrap();
+    assert_eq!(answer.status(), 200);
+    assert_eq!(answer.text().await.unwrap(), r#"{"status":null}"#);
+    assert!(ids(&receiver).is_empty());
+    let probe = client.get(format!("{strict}/readyz")).send().await.unwrap();
+    assert_eq!(probe.status(), 200);
+}
