@@ -18,10 +18,10 @@
 # (docs/contracts.md) before setting the following key inside the applicable [[chains]]:
 # create2_factory = "0x8761e36e97d902EdAd5c0766558109B66aAA63E8"
 bind = "0.0.0.0:8080"
-origin = "https://api.example.com"
+origin = "https://pay.example.com"
 # Other origins this server is served at, if any; recovery signatures may name them.
 # origin_aliases = ["https://payroof.example.com"]
-database = "sqlite:///data/payroof.sqlite"
+database = "sqlite:///data/payroof.db"
 development = false
 # Only list CIDRs of reverse proxies you operate. Other forwarding headers are ignored.
 trusted_proxies = []

@@ -1,0 +1,1072 @@
+Payroof: watch-only crypto payments for EVM chains.
+Docs: https://payroof.github.io/payroof/
+
+
+
+# Getting started
+
+Your app needs three things: a token for a project, an address for each order, and a webhook
+that that hears about payments. This page sets up all three.
+
+
+## Let your AI agent do it
+
+Give your coding agent this prompt. It reads the plain-text version of these docs and does the steps below;
+you approve its access in the Wallet.
+
+```text
+Read https://payroof.github.io/payroof/llms.txt and add crypto payments to this project with Payroof.
+- Pair with the permissions "references" and "webhooks" only, and ask me to approve the link in Payroof Wallet. Keep the token and the webhook secret on the server.
+- Create one reference for each order and show the buyer the address of the chain they pay on.
+- Verify the signature of every webhook, ignore repeats, and deliver only on "confirmed".
+```
+
+> [!TIP]
+> The agent only ever gets a token that creates addresses and webhooks. It cannot move your money, and you
+> can revoke the token in the Wallet.
+
+## 1. Choose a server
+
+| Server | Use it for |
+|---|---|
+| Your own | Production, with your chains, tokens, limits and fees. See [operations](https://payroof.github.io/payroof/operations) |
+| `http://127.0.0.1:8080` | Development, with a local test chain. [Roofer](https://payroof.github.io/roofer/) starts everything with one command |
+
+```sh
+export PAYROOF=https://api.example.com   # your server
+```
+
+## 2. Get a token
+
+Create a project in [Payroof Wallet](https://payroof.github.io/wallet/): connect an account to
+your server. The Wallet keeps the spending keys and gives the server only public ones.
+
+Your app then asks for access, and you approve it in the Wallet:
+
+1. The app creates a [pairing](https://payroof.github.io/payroof/http-api#pairing-one-resource-two-actors) for the permissions
+   `references` and `webhooks`, and shows its `url` as a link or QR code.
+2. You open it in the Wallet and approve it. A pairing lasts five minutes.
+3. The app fetches its token, once, with the pairing's `poll_secret`.
+
+The token also selects the project, so it and the server's address are all your app needs.
+
+```sh
+export TOKEN=prf_...      # keep it on the server, never in a browser
+```
+
+## 3. Get an address for an order
+
+Use the order number you already have. The call is safe to repeat: while the order's record
+exists, it returns the same addresses.
+
+```sh
+curl -X PUT -H "Authorization: Bearer $TOKEN" \
+  $PAYROOF/v1/references/ORDER-42
+```
+
+```json
+{
+  "reference": "ORDER-42",
+  "index": 17,
+  "watch_until": "2027-01-02T12:00:00Z",
+  "destinations": [{ "chain": "eip155:1", "address": "0x..." }]
+}
+```
+
+Show the buyer the address **of the chain they pay on**: addresses may differ between chains.
+
+> [!IMPORTANT]
+> An address nobody paid is deleted some days after the last `PUT`. Call `PUT` again before you
+> show an old order's address. See
+> [the lifetime of an address](https://payroof.github.io/payroof/http-api#the-lifetime-of-an-address).
+
+### What to use as the order number
+
+A reference is any name you choose, up to 128 letters, digits, `-`, `.`, `_` or `~`. One reference is one set
+of addresses:
+
+| You run | Use one reference for each | When it is confirmed |
+|---|---|---|
+| A store | order | send the order |
+| A marketplace | sale | tell the seller, and pay them out yourself |
+| An exchange, or any balance | customer account | add the amount to the balance |
+| A game | purchase | give the player the item |
+
+An account that is topped up many times keeps its address once a first payment of at least the asset's
+`retain_minimum` is confirmed. Until then, call `PUT` each time you show the address.
+
+## 4. Hear about payments
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"url":"https://shop.example/payroof","events":["seen","confirmed"]}' \
+  $PAYROOF/v1/webhooks
+```
+
+Store the `secret` in the answer at once: it is shown only here. Then
+[verify every delivery](https://payroof.github.io/payroof/webhooks#verify-the-signature) with it.
+
+## 5. Decide when an order is paid
+
+Payroof reports transfers. What makes an order paid is your decision:
+
+- Deliver on `confirmed`, never on `seen`.
+- Compare `chain` and `asset` with what you asked for. Any configured token can arrive.
+- Add up the `confirmed` transfers of the order. A buyer may pay in parts.
+- Judge whether a payment was in time by `block.time`, not by when the webhook arrived.
+- Compare amounts as whole numbers in the asset's smallest unit, never as floating point.
+
+[Stor](https://payroof.github.io/stor/) follows these rules if you would rather not write a shop.
+
+
+
+# Webhooks
+
+Webhooks are the only source of payment events. Create one with
+[`POST /v1/webhooks`](https://payroof.github.io/payroof/http-api#webhooks), and answer 2xx **only after the event
+is stored durably**: Payroof then considers it done.
+
+## Events
+
+| Event | Sent when | What to do |
+|---|---|---|
+| `seen` | The transfer is in a block, or in one again after a reorg | Tell the buyer. Do not deliver |
+| `confirmed` | It has the chain's number of confirmations. This is final | Count it, and deliver if the order is paid |
+| `orphaned` | A reorg removed its block | Take the `seen` back |
+
+A transfer can be seen, orphaned and seen again. A confirmed transfer is never orphaned.
+
+You subscribe to `seen`, `confirmed` or both. `orphaned` comes with `seen`, for every `seen` you
+may know about: also when Payroof tried to deliver that `seen` and got no 2xx, because the answer
+may have been lost. So you can get `orphaned` for a transfer you never saw; answer it with 2xx. A
+webhook subscribed only to `confirmed` never gets `orphaned`.
+
+## The request
+
+A `POST` with a JSON body and three headers:
+
+| Header | Content |
+|---|---|
+| `Payroof-Id` | The event's id, the same on every attempt |
+| `Payroof-Timestamp` | Unix seconds of this attempt |
+| `Payroof-Signature` | `v1=` and the hex HMAC-SHA256 |
+
+```json
+{
+  "id": "evt_...",
+  "event": "confirmed",
+  "transfer": "...",
+  "project_id": "prj_...",
+  "reference": "ORDER-42",
+  "chain": "eip155:1",
+  "asset": "eip155:1/slip44:60",
+  "address": "0x...",
+  "from": "0x...",
+  "transaction": "0x...",
+  "amount": "1000000000000000000",
+  "index": 17,
+  "block": {
+    "height": 12345,
+    "hash": "0x...",
+    "time": "2026-12-26T12:00:00Z"
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `transfer` | Identifies the transfer across its events |
+| `project_id` | The id of the project, as in [`GET /v1/project`](https://payroof.github.io/payroof/http-api#projects) |
+| `address`, `index` | The receiving address and its index |
+| `from` | The payer. For a token, the holder the tokens were taken from; for a native coin, the account that signed the transaction. Payroof does not judge it: screen it with your own policy |
+| `amount` | The full amount received, as a decimal string in the asset's smallest unit, before any sweep fee |
+| `block.time` | The block's timestamp. Judge whether a payment was in time by it, never by when the webhook arrived |
+
+## Verify the signature
+
+The key is the base64url part of the secret after `whsec_`, decoded to 32 bytes. The signed bytes
+are the timestamp, a dot, and the raw body. Verify **before** parsing, in constant time, and
+refuse timestamps more than 300 seconds away.
+
+Node.js:
+
+```js
+import { createHmac, timingSafeEqual } from 'node:crypto'
+
+/** `body` is the raw request body, as a Buffer. */
+export function verify(secret, headers, body) {
+  const timestamp = headers['payroof-timestamp'] ?? ''
+  const signature = headers['payroof-signature'] ?? ''
+  if (!/^\d+$/.test(timestamp) || !/^v1=[0-9a-f]{64}$/.test(signature)) return false
+  if (Math.abs(Date.now() / 1000 - Number(timestamp)) > 300) return false
+  const key = Buffer.from(secret.slice('whsec_'.length), 'base64url')
+  const expected = createHmac('sha256', key).update(`${timestamp}.`).update(body).digest()
+  return timingSafeEqual(expected, Buffer.from(signature.slice(3), 'hex'))
+}
+```
+
+Python:
+
+```python
+import base64, hashlib, hmac, time
+
+def verify(secret: str, headers: dict, body: bytes) -> bool:
+    """`body` is the raw request body; header names are lowercase."""
+    timestamp = headers.get("payroof-timestamp", "")
+    if not timestamp.isascii() or not timestamp.isdigit():
+        return False
+    if abs(time.time() - int(timestamp)) > 300:
+        return False
+    encoded = secret.removeprefix("whsec_")
+    key = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+    digest = hmac.new(key, timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+    given = headers.get("payroof-signature", "")
+    return hmac.compare_digest(f"v1={digest}".encode(), given.encode())
+```
+
+> [!WARNING]
+> Most web frameworks parse JSON before your code runs. Read the raw bytes instead: a body that was
+> parsed and written again has another signature.
+
+## Repeats and order
+
+- **At least once.** Ignore a `Payroof-Id` you have already stored, and answer it with 2xx.
+- **In order per transfer.** The next event of a transfer is sent only after the previous one was
+  accepted or expired. Events of different transfers may arrive in any order.
+- **Webhooks are independent.** One that fails does not delay another.
+
+## Retries
+
+An event is retried until it is accepted or 14 days (`retention.delivery_days`) have passed since
+it was created. There is no limit on attempts. The pause grows exponentially with jitter, up to
+one hour. The id and the body are byte for byte the same on every attempt; the timestamp and the
+signature are new.
+
+| Your answer | What waits |
+|---|---|
+| Connection error, timeout, 429, 502, 503, 504 | The whole webhook. It is probed with a different waiting event each time, and the first success resumes the queue at once |
+| Any other refusal, such as 400, 404 or 500 | Only this event and the later events of the same transfer |
+
+An event that expired is not sent again, and there is no route to replay it.
+
+## Targets
+
+Production webhooks need HTTPS on port 443 and a public DNS name, without credentials or a fragment
+in the URL. Redirects are not followed. To change the URL or the events, create the
+replacement first, then delete the old webhook.
+
+
+
+# HTTP API
+
+Every route, request and response of the Payroof API. New to it? Start with
+[Getting started](https://payroof.github.io/payroof/getting-started).
+
+## Contract at a glance
+
+`P` means a Project-scoped `Authorization: Bearer <token>` header. `S` means
+`Authorization: Bearer <poll_secret>`, **not** a Project token.
+
+| Method | Route | Authorization | Success |
+|---|---|---|---|
+| GET | `/healthz` | none | 200 |
+| GET | `/readyz` | none | 200 |
+| GET | `/v1/altcha?purpose=project\|pairing\|recovery` | none | 200 |
+| POST | `/v1/projects` | ALTCHA `project` | 201 |
+| GET | `/v1/project` | P, any permission | 200 |
+| PUT | `/v1/references/{reference}` | P, `references` | 201 new / 200 existing |
+| GET | `/v1/addresses` | P, `addresses` | 200 |
+| GET | `/v1/access` | P, `access` | 200 |
+| POST | `/v1/access` | P, `access` | 201 |
+| DELETE | `/v1/access/{id}` | P, `access` | 204 |
+| GET | `/v1/webhooks` | P, `webhooks` | 200 |
+| POST | `/v1/webhooks` | P, `webhooks` | 201 |
+| DELETE | `/v1/webhooks/{id}` | P, `webhooks` | 204 |
+| POST | `/v1/pairings` | ALTCHA `pairing` | 201 |
+| GET | `/v1/pairings/{id}` | none: metadata | 200 |
+| PUT | `/v1/pairings/{id}` | P, `access`, **empty body** | 204 |
+| POST | `/v1/pairings/{id}/token` | S: one-use retrieval | 200 / 202 pending |
+| POST | `/v1/recovery` | ALTCHA `recovery` | 200 |
+| PUT | `/v1/recovery/{id}` | Ed25519 signature | 200 |
+
+Exactly four immutable permissions exist: `references`, `addresses`, `webhooks`,
+`access`. Initial and recovered credentials have all four. Delegated credentials
+are issued through Pairing. A token belongs to one project, so no route names the project.
+
+Payroof hands out an address, watches it and reports payments. It is not a payment archive:
+the shop keeps the history of its orders and payments, and the blockchain is the final truth.
+
+Every list is an object with `items`; a list that comes in pages also has `next_cursor` and
+`has_more`. JSON bodies require `Content-Type: application/json`. Unknown request fields are
+rejected. Examples use placeholders for generated values and abbreviate ALTCHA
+`parameters` as `{}` in request examples: fill it with the entire issued object.
+Binary keys and signatures
+use base64url without padding. Dates use RFC3339 UTC, while durations are seconds.
+Responses have `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and
+`X-Request-ID`. A 204 has no response body.
+
+## Health and proof of work
+
+`GET /healthz` → `{"alive":true}`. `GET /readyz` → `{"ready":true}` only when the
+database, all configured scanners, and delivery worker are healthy and current;
+otherwise 503 `worker_unready`. Liveness alone does not mean scanning is operational.
+
+`GET /v1/altcha?purpose=project` returns an ALTCHA challenge, for example:
+
+```json
+{
+  "parameters": {
+    "algorithm": "PBKDF2/SHA-256",
+    "cost": 5000,
+    "data": {
+      "purpose": "project"
+    },
+    "expiresAt": 1890000000,
+    "keyLength": 32,
+    "keyPrefix": "...",
+    "nonce": "...",
+    "salt": "..."
+  },
+  "signature": "..."
+}
+```
+
+Use an ALTCHA-compatible solver and return the **unchanged challenge** and solution:
+
+```json
+{
+  "challenge": {
+    "parameters": {
+      "...": "exact issued parameters"
+    },
+    "signature": "..."
+  },
+  "solution": {
+    "counter": 42,
+    "derivedKey": "..."
+  }
+}
+```
+
+This object is the `altcha` field below. Challenges expire in 120 seconds, are
+purpose-bound and durably single-use. Optional ALTCHA fields must be preserved.
+`solution.time` is optional.
+
+## Projects
+
+A project chooses at creation where its addresses come from. The address source never changes.
+
+| `address_source.type` | An address is | Spending |
+|---|---|---|
+| `bip32` | child `index` of an extended public key | the Wallet signs with the child's private key |
+| `create2` | a deposit contract at a CREATE2 address computed from public terms | the merchant sweeps it through the factory ([contracts](https://payroof.github.io/payroof/contracts)) |
+
+Both work on every configured EVM chain, for native coins and ERC-20 tokens. `create2`
+is offered on a chain only when a factory is configured for it.
+
+`POST /v1/projects`:
+
+```json
+{
+  "name": "shop",
+  "recovery_public_key": "<32-byte Ed25519 key, base64url>",
+  "address_source": {
+    "type": "bip32",
+    "xpub": "xpub..."
+  },
+  "altcha": {
+    "challenge": {
+      "parameters": {},
+      "signature": "..."
+    },
+    "solution": {
+      "counter": 42,
+      "derivedKey": "..."
+    }
+  }
+}
+```
+
+With deposit contracts, `address_source` is:
+
+```json
+{
+  "type": "create2",
+  "namespace": "0x<32 bytes>",
+  "merchant": "0x<20 bytes>"
+}
+```
+
+The answer is the project and its first credential. Every request that ends with a new
+credential for a project (creation, [pairing](https://payroof.github.io/payroof/http-api#pairing-one-resource-two-actors),
+[recovery](https://payroof.github.io/payroof/http-api#recovery)) answers with the same two objects:
+
+```json
+{
+  "project": {
+    "id": "prj_...",
+    "name": "shop"
+  },
+  "access": {
+    "id": "acc_...",
+    "name": "First wallet",
+    "permissions": [
+      "references",
+      "addresses",
+      "webhooks",
+      "access"
+    ],
+    "created_at": "2026-12-27T00:00:00Z",
+    "token": "prf_..."
+  }
+}
+```
+
+- `id` is unique on the server. A project's `name` is a label and **not** unique; server
+  configuration for a project (`[projects.<id>]`) and webhooks refer to the `id`. No route takes
+  either: **the bearer token selects the project**.
+- `name` is 1–63 lowercase ASCII letters, digits and hyphens, with a letter or digit at both ends.
+- `bip32`: `xpub` is the standard BIP-32 text (`xpub…`, mainnet version bytes) of
+  `m/44'/60'/<account>'/1`, so any BIP-32 library can produce it. The address of index `i` is its
+  non-hardened child `i`. The key must have depth 4 and child number 1: payment addresses get a
+  branch of their own, apart from the account's addresses (`…'/0/<index>`).
+- `create2`: `namespace` is 32 bytes the Wallet derives from its seed and account number;
+  `merchant` is the only address that can sweep and that receives the money. It must not be zero.
+- The recovery public key must be a nonweak Ed25519 key. Keep its private key offline.
+- A recovery key and an address source belong to one project: using one again is 409
+  `project_exists` or 409 `address_source_in_use`, also under another name.
+- When the server's `registration` is `invite`, the body also needs `"invite":"inv_..."`, a
+  one-time code from the operator (403 `invite_required`, 403 `invalid_invite`,
+  409 `invite_used`). When it is `closed`, creation is 403 `registration_closed`. A code sent
+  to an `open` server is refused as `invalid_invite` rather than silently ignored.
+
+`GET /v1/project` returns the project of the token:
+
+```json
+{
+  "id": "prj_...",
+  "name": "shop",
+  "address_source": {
+    "type": "bip32",
+    "fingerprint": "sha256:..."
+  },
+  "next_address_index": 18,
+  "chains": [
+    {
+      "id": "eip155:1",
+      "name": "Ethereum",
+      "confirmations": 12,
+      "assets": [
+        {
+          "id": "eip155:1/slip44:60",
+          "symbol": "ETH",
+          "decimals": 18,
+          "retain_minimum": "1000000000000000"
+        }
+      ]
+    }
+  ],
+  "quota": {
+    "unpaid": 5,
+    "unpaid_limit": 10130,
+    "permanent": 13
+  },
+  "created_at": "2026-12-27T00:00:00Z"
+}
+```
+
+The `address_source` of a `create2` project:
+
+```json
+{
+  "type": "create2",
+  "namespace": "0x...",
+  "merchant": "0x...",
+  "terms": [
+    {
+      "chain": "eip155:1",
+      "from_index": 0,
+      "factory": "0x...",
+      "init_code_hash": "0x...",
+      "fee_recipient": null,
+      "fee_bps": 0
+    },
+    {
+      "chain": "eip155:1",
+      "from_index": 12,
+      "factory": "0x...",
+      "init_code_hash": "0x...",
+      "fee_recipient": "0x...",
+      "fee_bps": 100
+    }
+  ]
+}
+```
+
+- `fingerprint` is the hex SHA-256 of the last 65 bytes of the serialized `xpub` (chain code, then
+  public key), which is all the addresses follow from. It identifies the key without revealing the
+  project's addresses to every credential.
+- `next_address_index` is the first index never issued: every address the project ever had has a
+  lower index. A Wallet can therefore check all of them without Payroof.
+- `quota.unpaid` counts unpaid addresses whose `watch_until` has not passed, `quota.unpaid_limit`
+  is how many the project may have, and `quota.permanent` the addresses kept for good.
+- `terms` are immutable ranges, ordered by configured chain and then `from_index`. The terms of
+  index `i` on a chain are those of the range with the highest `from_index` that is not above `i`. The first range of a chain starts
+  at 0. When the operator changes the fee or the factory, the next new address opens a new range in the
+  same transaction; addresses issued before keep their terms. `fee_recipient` is `null` exactly
+  when `fee_bps` is 0.
+- The address of index `i` is `keccak256(0xff ‖ factory ‖ salt ‖ init_code_hash)[12..]` with
+  `salt = keccak256(abi.encode(keccak256("payroof.deposit.v1"), bytes32 namespace, uint256 i))`.
+  [contracts.md](https://payroof.github.io/payroof/contracts) defines the init code. Clients must compute it themselves.
+- `retain_minimum` is in the asset's smallest unit; see [the lifetime of an address](https://payroof.github.io/payroof/http-api#the-lifetime-of-an-address).
+- Projects cannot add chains or assets; the deployment configuration defines them.
+
+Future address families (Bitcoin, Tron, TON) are not implemented. New `address_source` types,
+namespaced chain and asset identifiers and `destinations[]` are the extension boundary.
+
+## References
+
+`PUT /v1/references/ORDER-42`, empty body:
+
+```json
+{
+  "reference": "ORDER-42",
+  "index": 17,
+  "watch_until": "2027-01-02T12:00:00Z",
+  "destinations": [
+    {
+      "chain": "eip155:1",
+      "address": "0x..."
+    }
+  ]
+}
+```
+
+- The first call answers 201 with a new `index`. While the record exists, every repeat answers
+  200 with the same index and the same addresses, also under concurrent calls.
+- **Addresses may differ between chains.** Always use the address listed for the chain.
+- Every repeat moves `watch_until` of an unpaid address to now + `unpaid_watch_days`. It never
+  moves back. `watch_until` is `null` once the address is permanent.
+- The index is chosen by the server, never by the client, and is never used again, not even after
+  the record is deleted. Indexes may have gaps.
+- A chain added to the server later can add a destination to an existing order. An address already
+  returned for a chain never changes. A new chain appears once Payroof has recorded the height it
+  scans from, so a payment to a returned address is never missed.
+- The reference is a case-sensitive opaque identifier (1–128 ASCII letters/digits or `-._~`).
+
+New references are refused, while repeats keep working, with:
+
+| Error | Meaning |
+|---|---|
+| 409 `address_quota_exceeded` | The project has as many unpaid addresses as its quota allows |
+| 503 `address_capacity` | The server's shared limit of unpaid addresses is reached |
+| 507 `storage_low` | The server is short of disk space |
+| 409 `derivation_exhausted` | No index below 2³¹ is left |
+| 503 `chains_not_ready` | No chain can be offered yet (a server that just started for the first time) |
+
+## The lifetime of an address
+
+- **Unpaid** addresses are watched until `watch_until`. After that they are deleted, but only once
+  every configured chain has a block with a later timestamp that is itself `confirmations` deep, and no
+  transfer or webhook of the address is unfinished. Until the deletion the address is watched
+  without gaps and `PUT` still returns it.
+- **Permanent** addresses are watched for good, on every chain of the project. An address becomes permanent when one
+  transfer of at least the asset's `retain_minimum` is confirmed. Smaller transfers are reported by webhook
+  but do not keep the address.
+- **After the deletion** the same reference gets a **new index and new addresses**. `PUT` is idempotent
+  only while the record exists. A payment to the deleted address causes **no webhook**: the money is
+  still controlled by the merchant, but only the Wallet's full check finds it. Show a buyer an
+  address only while the order can be paid, and call `PUT` again before showing it later.
+
+## Addresses
+
+`GET /v1/addresses?limit=200&cursor=<opaque>` lists where the project was paid, so
+a Wallet can find its money quickly:
+
+```json
+{
+  "items": [
+    {
+      "chain": "eip155:1",
+      "index": 17
+    },
+    {
+      "chain": "eip155:8453",
+      "index": 17
+    }
+  ],
+  "next_cursor": "<opaque>",
+  "has_more": false
+}
+```
+
+- One item per (chain, index) on which a transfer of at least `retain_minimum` was confirmed, in the order
+  this happened. An item never changes, moves or disappears.
+- `next_cursor` is always returned, also with an empty page. Store it: passing it later as `cursor` returns only
+  what was added since. It is authenticated and bound to the project (`invalid_cursor` otherwise).
+- `limit` is 1–1000 (default 200, at most the server's `address_page`; else `invalid_page`). The route has its own rate limit.
+- The list does not contain smaller payments or payments that arrived after an address was
+  deleted. For those, check every index below `next_address_index` on-chain.
+
+## Access
+
+`GET /v1/access` lists the live credentials, ordered by creation:
+
+```json
+{
+  "items": [
+    {
+      "id": "acc_...",
+      "name": "First wallet",
+      "permissions": [
+        "references",
+        "addresses",
+        "webhooks",
+        "access"
+      ],
+      "created_at": "2026-10-08T00:00:00Z"
+    }
+  ]
+}
+```
+
+Revoked credentials are not listed and bearer secrets are never included (they are deleted
+30 days after revocation). A Project holds at most 100 live credentials; creating or delegating (pairing) more is
+409 `access_limit` until one is revoked. Recovery is exempt, so the owner can always get back
+in to revoke.
+`DELETE /v1/access/acc_...` permanently revokes that credential
+(204, idempotent). Unknown IDs and IDs of other Projects return 404. Both routes
+require `access`.
+
+`POST /v1/access` with `{"name":"Cashier","permissions":["references","addresses"]}`
+issues a credential (201):
+
+```json
+{
+  "id": "acc_...",
+  "name": "Cashier",
+  "permissions": [
+    "references",
+    "addresses"
+  ],
+  "created_at": "2026-10-08T00:00:00Z",
+  "token": "prf_..."
+}
+```
+
+The `token` is returned only in this response and is never listed. `name` is
+1-100 bytes with no control characters or surrounding whitespace.
+`permissions` must be non-empty, duplicate-free, and a subset of the caller's own
+permissions; otherwise 403 `permission_denied`. Malformed bodies, unknown fields
+or unknown permissions return 400 `invalid_json`; invalid names or permission
+sets return 400 `invalid_name` / `invalid_permissions`. Credentials are also
+issued by Project creation, pairing retrieval, and recovery.
+
+## Pairing: one resource, two actors
+
+```text
+Requester POST /v1/pairings → id + poll_secret + url
+Wallet    GET  url         → inspect untrusted name + requested permissions
+Wallet    PUT  url (P)     → explicitly approve for the token's Project, no body
+Requester POST url/token (S) → pending, or retrieve exactly one requested token
+```
+
+`POST /v1/pairings`:
+
+```json
+{
+  "name": "Store integration",
+  "permissions": [
+    "references",
+    "webhooks"
+  ],
+  "altcha": {
+    "challenge": {
+      "parameters": {},
+      "signature": "..."
+    },
+    "solution": {
+      "counter": 42,
+      "derivedKey": "..."
+    }
+  }
+}
+```
+
+The answer:
+
+```json
+{
+  "id": "pair_...",
+  "name": "Store integration",
+  "permissions": [
+    "references",
+    "webhooks"
+  ],
+  "status": "pending",
+  "expires_at": "2026-10-08T00:05:00Z",
+  "url": "https://api.example.com/v1/pairings/pair_...",
+  "poll_secret": "pairsec_...",
+  "retry_after": 5
+}
+```
+
+Names follow the same rules as access credential names (1–100 bytes, no control
+characters or surrounding whitespace). Permissions must be a nonempty, duplicate-free subset
+of the four permissions. Treat the name as **untrusted text**, not an identity.
+Viewing the URL does not approve or retrieve anything. `GET` returns the same object without
+`url`, `poll_secret` and `retry_after`.
+
+`PUT` requires a live Project credential with `access` that holds every requested
+permission (otherwise 403 `permission_denied`), infers the Project from that
+token, and accepts no body or Project selector. Only pending, unexpired requests
+can be approved. Decline by not approving.
+
+With the poll secret as bearer, `POST /v1/pairings/{id}/token` returns 202
+`{"status":"pending","retry_after":5}` with `Retry-After: 5`, or 200:
+
+```json
+{
+  "status": "approved",
+  "project": {
+    "id": "prj_...",
+    "name": "shop"
+  },
+  "access": {
+    "id": "acc_...",
+    "name": "Store integration",
+    "permissions": [
+      "references",
+      "webhooks"
+    ],
+    "created_at": "2026-10-08T00:01:00Z",
+    "token": "prf_..."
+  }
+}
+```
+
+Poll no faster than every `retry_after` seconds. An invalid poll secret returns 401.
+The poll secret is returned only at creation and stored hashed.
+Retrieval is transactional and single-use, and the approving token must still
+be live. Pairing issues **a credential with exactly the requested permissions**.
+Metadata status may subsequently be `approved` or `consumed`.
+
+## Recovery
+
+`POST /v1/recovery` begins recovery for the Project of a recovery key. A key owns at
+most one Project, so the key alone selects it; an unknown key is `404 not_found`:
+
+```json
+{
+  "recovery_public_key": "<32-byte Ed25519 key, base64url>",
+  "altcha": {
+    "challenge": {
+      "parameters": {},
+      "signature": "..."
+    },
+    "solution": {
+      "counter": 42,
+      "derivedKey": "..."
+    }
+  }
+}
+```
+
+→ `{"id":"rcv_...","challenge":"<random base64url nonce>","expires_at":"2026-10-08T00:02:00Z"}`
+
+Sign these exact UTF-8 bytes with the corresponding Ed25519 private key, including
+the final newline. Origin is the configured `origin`, or one of its configured
+`origin_aliases`, **without trailing slash** (the one the client reached):
+
+```text
+payroof-recovery-v2\n<origin>\n<id>\n<challenge>\n
+```
+
+`PUT /v1/recovery/rcv_...` completes it (no bearer required):
+
+```json
+{"signature":"<64-byte Ed25519 signature>","name":"Recovered wallet"}
+```
+
+The answer is the project and a new credential with all four permissions, as in
+[project creation](https://payroof.github.io/payroof/http-api#projects).
+
+Project and public key are loaded from the challenge, never selected at completion;
+the Project's name is returned only here, after the signature proves the key.
+Challenges are origin/Project-bound, expire after 120 seconds, and succeed once
+even under concurrent requests. Existing credentials remain valid until revoked;
+use the recovered token to inspect and revoke compromised access.
+
+## Webhooks
+
+`POST /v1/webhooks`:
+
+```json
+{"url":"https://receiver.example/payroof","events":["seen","confirmed"]}
+```
+
+The answer:
+
+```json
+{
+  "id": "wh_...",
+  "url": "https://receiver.example/payroof",
+  "events": [
+    "seen",
+    "confirmed"
+  ],
+  "created_at": "2026-10-08T00:00:00Z",
+  "secret": "whsec_..."
+}
+```
+
+Store the secret immediately. It is returned once. Events must be nonempty and unique, drawn
+from `seen` and `confirmed`; `orphaned` [comes with `seen`](https://payroof.github.io/payroof/webhooks#events). Maximum 10
+webhooks per Project.
+
+`GET /v1/webhooks`:
+
+```json
+{
+  "items": [
+    {
+      "id": "wh_...",
+      "url": "https://receiver.example/payroof",
+      "events": [
+        "seen",
+        "confirmed"
+      ],
+      "created_at": "2026-10-08T00:00:00Z"
+    }
+  ]
+}
+```
+
+`DELETE /v1/webhooks/wh_...` → 204. Unknown IDs → 404. To change
+URL/events, create the replacement subscription, then delete the existing one.
+
+The payload, the signature, the order of events and the retries are described in
+[Webhooks](https://payroof.github.io/payroof/webhooks).
+
+## Public errors and security
+
+Errors are JSON, including unmatched routes and method failures:
+
+```json
+{"error":"invalid_address_source","message":"address_source.xpub: not Base58Check","request_id":"req_..."}
+```
+
+| HTTP | Public codes |
+|---|---|
+| 400 | `invalid_json`, `invalid_request`, `invalid_purpose`, `invalid_altcha`, `invalid_recovery_key`, `invalid_address_source`, `invalid_reference`, `invalid_permissions`, `invalid_name`, `invalid_page`, `invalid_cursor`, `invalid_events`, `invalid_webhook_url`, `unexpected_body` |
+| 401 | `unauthorized`, `invalid_signature` |
+| 403 | `permission_denied`, `registration_closed`, `invite_required`, `invalid_invite` |
+| 404 | `not_found` |
+| 405 | `invalid_request` (method not allowed) |
+| 408 | `request_timeout` |
+| 409 | `conflict`, `project_exists`, `address_source_in_use`, `invite_used`, `address_quota_exceeded`, `altcha_replayed`, `derivation_exhausted`, `pairing_unavailable`, `pairing_approver_revoked`, `webhook_limit`, `access_limit` |
+| 410 | `pairing_expired`, `pairing_consumed`, `recovery_challenge_expired`, `recovery_consumed` |
+| 413 | `body_too_large` |
+| 429 | `rate_limited`, `slow_down` (with `Retry-After: 5`) |
+| 500 | `internal`, `persisted_data_invalid` |
+| 503 | `database_unavailable`, `worker_unready`, `pairing_capacity`, `address_capacity`, `chains_not_ready` |
+| 507 | `storage_low` (creation is paused to keep a disk reserve), `storage_full` (nothing was written; retry) |
+
+Framework query/path rejections retain their HTTP status and use `invalid_request`.
+Branch on the status and `error`: `message` is for people. For a refused field it names the field
+and the reason. Error responses never expose SQL, keys,
+or stack traces. Request IDs support log correlation.
+
+* Bearer tokens are opaque, hashed at rest, revocable, and Project-scoped. They
+  alone select the project. Permission corruption fails closed.
+* Webhook secrets are encrypted at rest with per-webhook authenticated context.
+* Production requires HTTPS origin/RPCs. Webhooks require HTTPS on port 443,
+  public DNS addresses, no credentials/fragments, no redirects/proxy inheritance;
+  every attempt validates DNS and pins the connection addresses against rebinding.
+* Only configured native/ERC20 assets are scanned. Worker state and observed transfers
+  are durable in SQLite. Canonical block checks handle reorgs.
+* Public proof-of-work, durable replay protection, bounded bodies/concurrency,
+  rate/capacity limits, and 15-second HTTP request deadlines are enforced. Rate limits count per
+  project for authenticated requests and per client address otherwise (IPv6: per /64), and per
+  route class, never per request path or method text, so a client cannot mint counters.
+* Only explicitly configured trusted proxy CIDRs can supply client IP forwarding.
+  Do not log Authorization/poll secrets or expose untrusted names as HTML.
+
+
+
+# Deposit contracts
+
+A `create2` project receives payments on deposit contracts. The source is in
+[`contracts/`](https://github.com/payroof/payroof/blob/main/contracts): `DepositFactory.sol` creates and sweeps deposits, `Deposit.sol` is one payment address.
+
+> [!CAUTION]
+> **Not independently audited.** The [internal review](https://payroof.github.io/payroof/contract-review) covers Payroof 0.9.0
+> and Wallet 0.7.0. Deploying the factory does not activate payments. No mainnet factory is
+> enabled by default; complete the [release gates](https://payroof.github.io/payroof/contract-review#release-gates) before use.
+
+## Mainnet deployments
+
+Factory on all five chains: **`0x8761e36e97d902EdAd5c0766558109B66aAA63E8`**.
+The individual `Deposit` contracts are created on the first funded sweep, not at factory
+deployment. Never send payments to the factory address itself.
+
+| Chain | Chain ID | Deployment block and transaction | Total network fee |
+|---|---:|---|---:|
+| Ethereum | 1 | [26,716,050](https://etherscan.io/tx/0xef085db0f6483c4bcab09c9449f7988166e6b3bd44f316e3ae2153f4ec39c668) | 0.000098244501518975 ETH |
+| Base | 8453 | [75,581,073](https://basescan.org/tx/0x4b3d7b8385c3012a6eaa67dbdd39a99abede897dbe4d8b47fa13f998a8087feb) | 0.000007009068499856 ETH |
+| Polygon | 137 | [99,734,023](https://polygonscan.com/tx/0xd651ffab55e95ca06f3cba748b028d3932834edcccf8ab24df413389ec6b7035) | 0.321270348 POL |
+| Arbitrum One | 42161 | [536,931,966](https://arbiscan.io/tx/0x33c0a9a19dbffcd823030d03077be724c8d7ed760195f242e8924f4cfe2d3fbf) | 0.000023372875316 ETH |
+| BNB Smart Chain | 56 | [141,641,541](https://bscscan.com/tx/0xf12c441ea301bd4d10425069cd660943b4db492a72fbece029e1cdfb38f3ef36) | 0.00005820115 BNB |
+
+Factory source and ABI:
+[Etherscan](https://etherscan.io/address/0x8761e36e97d902EdAd5c0766558109B66aAA63E8#code) ·
+[BaseScan](https://basescan.org/address/0x8761e36e97d902EdAd5c0766558109B66aAA63E8#code) ·
+[PolygonScan](https://polygonscan.com/address/0x8761e36e97d902EdAd5c0766558109B66aAA63E8#code) ·
+[Arbiscan](https://arbiscan.io/address/0x8761e36e97d902EdAd5c0766558109B66aAA63E8#code) ·
+[BscScan](https://bscscan.com/address/0x8761e36e97d902EdAd5c0766558109B66aAA63E8#code).
+
+All five transactions were mined on 26 December 2026 (UTC), with zero native value.
+Fees include Base's L1 data charge. The [deployment manifest](https://github.com/payroof/payroof/blob/main/contracts/deployments.json)
+records transaction hashes, canonical block hashes, the public deployer and fees in wei.
+It contains no credentials. To verify from `contracts/`, set `ETH_RPC_URL` to a trusted
+endpoint and `CHAIN_ID` to the expected decimal ID. No private key is required:
+
+```sh
+script/check-chain.sh "$CHAIN_ID" --recorded
+```
+
+This checks the runtime, deposit creation hash, exact proxy calldata, sender, receipt status,
+inclusion in the recorded block and a deposit prediction against the shared vectors.
+Use a second provider for an independent comparison.
+Explorer verification compares source with bytecode; it is not a security audit.
+
+## Addresses
+
+```text
+salt      = keccak256(abi.encode(keccak256("payroof.deposit.v1"), bytes32 namespace, uint256 index))
+init code = Deposit creation code ++ abi.encode(address merchant, address feeRecipient, uint256 feeBps)
+address   = keccak256(0xff ++ factory ++ salt ++ keccak256(init code))[12..]
+```
+
+The merchant, the fee recipient and the fee rate are constructor arguments, so the address commits to
+them: other terms are another address. `namespace` is 32 bytes that the Wallet derives from its seed and
+the account number. `feeRecipient` is the zero address exactly when `feeBps` is 0.
+`depositAddress` and `initCodeHash` reject invalid terms before anyone funds the address.
+
+[`contracts/vectors.json`](https://github.com/payroof/payroof/blob/main/contracts/vectors.json) holds test vectors and
+[`contracts/deposit.creation.hex`](https://github.com/payroof/payroof/blob/main/contracts/deposit.creation.hex) the creation code. Payroof, the Wallet
+and the Solidity tests all check against these files. The compiler and its settings are pinned
+because any change in the resulting creation code changes the addresses.
+
+## Behaviour
+
+- **Receiving.** An address has no code until its first sweep; afterwards the contract stays, and an
+  empty `receive` accepts plain transfers within 2300 gas. There is no proxy and no `SELFDESTRUCT`.
+- **Sweeping.** `sweep(terms, namespace, asset, indexes)` deploys what is missing, then pays the
+  merchant and the fee from every address with money. The zero address means the native coin. It can be repeated and batched. One
+  failing address is reported as `Failed` and does not undo the others. Batch probes of
+  undeployed addresses get 100,000 gas and each deposit sweep gets 1,000,000. Retry an
+  expensive index alone to remove those caps. The whole call still needs sufficient gas
+  and a working `balanceOf` for the merchant. A failed or short merchant response reverts
+  the batch with `BalanceUnavailable()`. Check results and events, not just receipt status.
+- **Who can sweep.** Only the merchant in the terms (`msg.sender`). A deposit obeys only the factory that created it.
+  A caller who names itself as the merchant computes another, empty address.
+- **Fees.** `fee = available * feeBps / 10000`, rounded down. `MAX_FEE_BPS` is 500 (5%).
+- **Deferred fees.** If the fee cannot be paid (the recipient reverts, burns gas or is blocked by a token issuer), the
+  merchant is paid anyway and the fee is recorded per asset. `available = balance - deferred fee`,
+  so it is never charged again and the merchant cannot sweep it. The fee recipient collects it with `claimFees`.
+  Claims are atomic across the requested indexes and do not use the automatic fee gas caps.
+- **`received`** is what the merchant's balance really grew by. It is lower than the sum of `net` for a token that
+  charges for transfers.
+
+## Threat model
+
+| Threat | Answer |
+|---|---|
+| The operator redirects payments or raises the fee | The address commits to both. New terms apply to new addresses only, and the Wallet computes and compares every address itself |
+| The operator names a factory that never deploys, or behaves differently | The Wallet accepts only factories it knows. The deploy script uses the [deterministic deployment proxy](https://github.com/Arachnid/deterministic-deployment-proxy), so the factory has one address on every chain and anyone can deploy it there |
+| A stranger forces a merchant's payments together, linking them or mixing in tainted funds | Only the merchant can sweep, and it chooses the addresses |
+| The fee recipient blocks the merchant | Automatic fee attempts run in a separate rollback frame bounded to 50,000 gas for native and 200,000 for tokens. Failure defers the fee |
+| The merchant avoids the fee | It can make the fee payment fail, for example with little gas, but the fee is then deferred, not lost |
+| Reentrancy | The fee is recorded before payout. Transient locks protect the entire factory batch and the deposit. Only the deposit itself can open the fee rollback frame |
+| Tokens that return nothing or `false` | No return data counts as success if the token has code; `false` counts as failure |
+| Tokens that charge for transfers | The merchant may receive less than `net`, but the exact amount sent must leave the deposit. No-op transfers and extra sender debits are refused |
+| Rebasing tokens | If a balance falls below the deferred fee, nothing is available until it is covered again. Not recommended |
+| A malicious token | It can only affect sweeps of itself. A sweep moves one asset per call |
+
+Known limits:
+
+- A payment to a deposit of a chain where the factory is not deployed stays there until somebody deploys the factory.
+- The merchant address cannot be changed. If its key is lost, the deposits of the project are lost.
+- A sweep reveals on-chain which deposits belong together, as any consolidation does.
+- The chain must support Cancun, including transient storage. The factory constructor exercises the lock.
+- Token issuers can pause or blacklist transfers. Only configure vetted assets with accurate balances and logs.
+- Native coins that arrive through an internal call of another contract are swept like any other, but
+  Payroof's scanner does not see them arrive.
+
+## Development
+
+[Foundry](https://getfoundry.sh) v1.5.1 selects Solidity 0.9.0 from `foundry.toml`.
+Slither 0.11.6, `jq`, Docker and the pinned Rust toolchain are needed for the full checks.
+
+```sh
+cd contracts
+forge fmt --check
+forge lint --no-cache -D warnings
+script/analyze.sh                       # all Slither detectors on src/
+forge test --no-cache                    # unit, fuzz, invariants and artifact consistency
+../tests/anvil.sh --matrix               # isolated local nodes; no key or real RPC
+```
+
+`forge script script/Vectors.s.sol` rewrites the three bytecode files and the vectors. Only run
+it for an intentional, reviewed address change. Update Wallet's embedded bytecode, factory
+address, runtime hash, test fixtures and Payroof's fixtures together.
+
+## Reproducing the explorer build
+
+The verification target is `src/DepositFactory.sol:DepositFactory`, with **no constructor
+arguments**. The deployment proxy's 32-byte salt is not a constructor argument. The standard
+JSON includes both `DepositFactory.sol` and `Deposit.sol`; it does not include tests, scripts,
+configuration files or credentials. Individual deposits are separate deployments.
+
+From a checkout of this release, in `contracts/`, reproduce the input without an API key:
+
+```sh
+forge build
+input=$(mktemp)
+forge verify-contract "$(jq -r .factory deployments.json)" src/DepositFactory.sol:DepositFactory \
+  --chain 1 --verifier etherscan --compiler-version 0.9.0+commit.e1c1dafd \
+  --show-standard-json-input > "$input"
+echo "$input"
+```
+
+Use the same input on every network. Keep the [pinned build settings](https://github.com/payroof/payroof/blob/main/contracts/foundry.toml):
+Cancun, via IR, optimizer enabled with one run, metadata hash `none` and CBOR enabled.
+The trailer identifies Solidity 0.9.0 without adding a source hash.
+Do not flatten the sources. For a new deployment, select its chain ID, supply
+`ETHERSCAN_API_KEY` through the environment and replace `--show-standard-json-input` and the
+output redirection with `--watch`. Source verification does not require a signing key.
+
+## Deployment checks
+
+The listed networks do not need another deployment. For a new chain work from `contracts/`.
+Pick **one** chain and a trusted endpoint at a time. Set `CHAIN_ID` and `ETH_RPC_URL`
+explicitly. The read-only check verifies the network, the deployment proxy's code, the constructor
+on the node's EVM, and the predicted address or the actual runtime and deposit hash.
+
+```sh
+script/check-chain.sh "$CHAIN_ID"
+forge script script/Deploy.s.sol --rpc-url "$ETH_RPC_URL"    # simulation only
+```
+
+The deployer only pays gas and has no admin rights. Use a dedicated, minimally funded account.
+If the key is stored in `.env`, keep that file private, outside the Docker context, CI and
+source control. Use `cast wallet import payroof-deployer --interactive` once to enter it at
+a hidden prompt and encrypt it. Do not put a raw key in arguments, shell history, or Payroof's
+environment. A hardware signer is preferable.
+
+After deployment approval, repeat the preflight, run the script with `--account payroof-deployer --broadcast`
+on that endpoint, and wait for finality. Verify with `script/check-chain.sh "$CHAIN_ID" --deployed`
+on a second independent RPC. Record the receipt and publish matching source and compiler settings.
+Rerunning the deployment checks existing code and sends no transaction if it matches.
+Stop on any mismatch; do not substitute a different proxy.

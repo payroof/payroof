@@ -4,5 +4,7 @@
 !Cargo.lock
 !migrations
 !src
+!web
+!docs/assets/accept-payments.svg
 !contracts/deposit.creation.hex
 !contracts/factory.runtime.hex

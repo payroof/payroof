@@ -6,8 +6,8 @@ readme = "README.md"
 keywords = ["crypto", "payments", "ethereum", "webhooks", "watch-only"]
 categories = ["cryptography::cryptocurrencies", "web-programming::http-server"]
 # The published crate holds only what it builds from (no apps, CI, tests or Docker).
-include = ["/src/**", "/migrations/**", "/config/*.toml", "/contracts/deposit.creation.hex", "/contracts/factory.runtime.hex", "/README.md", "/CHANGELOG.md", "/LICENSE-*"]
-version = "0.11.0"
+include = ["/src/**", "/migrations/**", "/web/**", "/docs/assets/accept-payments.svg", "/config/*.toml", "/contracts/deposit.creation.hex", "/contracts/factory.runtime.hex", "/README.md", "/CHANGELOG.md", "/LICENSE-*"]
+version = "0.12.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"

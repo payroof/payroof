@@ -1265,3 +1265,44 @@ async fn a_project_holds_a_bounded_number_of_live_credentials() {
     );
     assert_eq!(post(&app, path, new, &token).await.0, StatusCode::CREATED);
 }
+
+#[tokio::test]
+async fn the_home_page_and_the_guide_name_this_server() {
+    let app = app(settings()).await;
+    let get = async |path: &str, agent: &str, tag: Option<&str>| {
+        let mut request = Request::builder().uri(path).header("user-agent", agent);
+        if let Some(tag) = tag {
+            request = request.header("if-none-match", tag);
+        }
+        let response = http::router(app.clone())
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let (parts, body) = response.into_parts();
+        let body = to_bytes(body, usize::MAX).await.unwrap();
+        (parts, String::from_utf8_lossy(&body).into_owned())
+    };
+    let origin = app.config.origin.trim_end_matches('/').to_owned();
+
+    let (parts, page) = get("/", "Mozilla/5.0", None).await;
+    assert_eq!(parts.status, StatusCode::OK);
+    assert_eq!(parts.headers["content-type"], "text/html; charset=utf-8");
+    assert!(page.contains(&format!("{origin}/llms.txt")) && !page.contains("@ORIGIN@"));
+    // Every file the page names is served, and a browser that has it gets a short answer.
+    for part in page.split("=\"/").skip(1) {
+        let path = format!("/{}", part.split('"').next().unwrap());
+        let (parts, _) = get(&path, "Mozilla/5.0", None).await;
+        assert_eq!(parts.status, StatusCode::OK, "{path}");
+        let tag = parts.headers["etag"].to_str().unwrap().to_owned();
+        let (parts, body) = get(&path, "Mozilla/5.0", Some(&tag)).await;
+        assert_eq!(parts.status, StatusCode::NOT_MODIFIED, "{path}");
+        assert!(body.is_empty());
+    }
+    let (_, guide) = get("/llms.txt", "Mozilla/5.0", None).await;
+    assert!(guide.contains(&format!("\nAPI: {origin}\n")));
+    assert_eq!(get("/", "curl/8.14.1", None).await.1, guide);
+    assert_eq!(
+        get("/nothing", "x", None).await.0.status,
+        StatusCode::NOT_FOUND
+    );
+}

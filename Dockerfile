@@ -9,6 +9,8 @@ ENV RUSTUP_TOOLCHAIN=1.100.1
 COPY Cargo.toml Cargo.lock ./
 COPY migrations migrations
 COPY src src
+COPY web web
+COPY docs/assets/accept-payments.svg docs/assets/
 COPY contracts/deposit.creation.hex contracts/factory.runtime.hex contracts/
 RUN --mount=type=cache,id=payroof-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=payroof-musl,target=/build/target \

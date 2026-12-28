@@ -1,6 +1,7 @@
 /target/
 .env
-*.sqlite*
+*.db
+*.db-*
 *.log
 .DS_Store
 /payroof.toml

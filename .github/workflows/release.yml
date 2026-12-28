@@ -25,6 +25,7 @@ jobs:
       - name: Verify CHANGELOG.md has this version
         run: grep -q "^## \\[${GITHUB_REF_NAME#v}\\]" CHANGELOG.md
       - run: rustup toolchain install  # the version and components in rust-toolchain.toml
+      - run: sh docs/llms.sh | diff - web/llms.txt  # the guide the server carries is current
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --all-targets

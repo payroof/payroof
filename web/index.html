@@ -8,12 +8,12 @@
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f4f7f6" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0a1012" media="(prefers-color-scheme: dark)">
-<link rel="canonical" href="@SITE_ORIGIN@/">
-<link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
-<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link rel="canonical" href="@ORIGIN@/">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="alternate" type="text/plain" href="/llms.txt" title="Plain-text guide">
-<link rel="stylesheet" href="/assets/site.css">
-<script src="/assets/site.js" defer></script>
+<link rel="stylesheet" href="/site.css">
+<script src="/site.js" defer></script>
 </head>
 <body>
 <header>
@@ -54,19 +54,19 @@
     <h2 id="agent-title">Or let your agent do it.</h2>
     <p>Paste this into your coding agent. You approve its access in the Wallet.</p>
     <div class="prompt">
-      <pre id="prompt" tabindex="0">Read @SITE_ORIGIN@/llms.txt and add crypto payments to this project with Payroof.
+      <pre id="prompt" tabindex="0">Read @ORIGIN@/llms.txt and add crypto payments to this project with Payroof.
 - Pair with the permissions &quot;references&quot; and &quot;webhooks&quot; only, and ask me to approve the link in Payroof Wallet. Keep the token and the webhook secret on the server.
 - Create one reference for each order and show the buyer the address of the chain they pay on.
 - Verify the signature of every webhook, ignore repeats, and deliver only on &quot;confirmed&quot;.</pre>
       <button id="copy" type="button" hidden>Copy</button>
     </div>
-    <img src="/assets/accept-payments.svg" width="960" height="520" loading="lazy" alt="An AI agent is asked to accept crypto payments. It reads the guide, asks for access, gets an address per order and listens for the webhook. The same two calls then take payments in a store, a marketplace, an exchange and a game.">
+    <img src="/accept-payments.svg" width="960" height="520" loading="lazy" alt="An AI agent is asked to accept crypto payments. It reads the guide, asks for access, gets an address per order and listens for the webhook. The same two calls then take payments in a store, a marketplace, an exchange and a game.">
   </section>
 </main>
 
 <footer>
   <span>Ethereum, Base, Polygon, Arbitrum One, BNB Smart Chain</span>
-  <span>API: <code>@API_ORIGIN@</code></span>
+  <span>API: <code>@ORIGIN@</code></span>
   <a href="/llms.txt">Plain-text guide</a>
 </footer>
 </body>

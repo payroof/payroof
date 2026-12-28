@@ -3,6 +3,25 @@
 All notable changes to this project are documented in this file. The format is based
 on Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [0.12.0] - 2026-12-28
+
+The API under `/v1`, the webhook format and the database schema are unchanged from 0.11.0.
+
+### Added
+
+- The server has a home page. `/` shows it to browsers and gives the plain-text guide to
+  curl and Wget; `/llms.txt` is the guide for coding agents. Both name the server's `origin`.
+
+### Removed
+
+- `site/build.sh`. The page and the API share one origin, so there is nothing to build or
+  to host next to the server.
+
+### Changed
+
+- The example configurations call the database `payroof.db`. To keep yours, leave `database`
+  as it is or rename the file while Payroof is stopped.
+
 ## [0.11.0] - 2026-12-27
 
 The HTTP API, webhook format and database schema are unchanged from 0.10.0.

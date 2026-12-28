@@ -54,5 +54,5 @@ npm run build    # what CI runs; fails on a dead link
 The build also writes [`llms.txt`](https://payroof.github.io/payroof/llms.txt), the plain-text guide for
 coding agents, with `docs/llms.sh`.
 
-[`site/`](../site) is a home page for a Payroof server.
-`site/build.sh SITE_ORIGIN API_ORIGIN OUTPUT_DIR` builds it for your domains, with the same guide.
+The server has its own home page at `/`, compiled in from [`web/`](../web), and serves the same guide
+at `/llms.txt`. After editing the docs, run `sh docs/llms.sh > web/llms.txt`: CI refuses an old copy.

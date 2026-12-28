@@ -1,4 +1,4 @@
-//! The HTTP API: routes and the middleware stack. See `docs/http-api.md`.
+//! The HTTP API and the home page: routes and the middleware stack. See `docs/http-api.md`.
 pub mod access;
 pub mod addresses;
 pub mod altcha;
@@ -10,6 +10,7 @@ pub mod pairings;
 pub mod projects;
 pub mod recovery;
 pub mod references;
+mod web;
 pub mod webhooks;
 use crate::App;
 use axum::{
@@ -78,5 +79,6 @@ pub fn router(app: App) -> Router {
         .layer(tower::limit::ConcurrencyLimitLayer::new(
             app.config.limits.concurrency,
         ))
+        .merge(web::router(&app))
         .with_state(app)
 }

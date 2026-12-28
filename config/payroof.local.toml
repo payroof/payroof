@@ -2,7 +2,7 @@
 # For a deployment, start from config/payroof.example.toml.
 bind = "127.0.0.1:8080"
 origin = "http://127.0.0.1:8080"
-database = "sqlite://payroof.sqlite"
+database = "sqlite://payroof.db"
 development = true
 # Development explicitly allows HTTP/private container destinations; never enable in production.
 # Only list CIDRs of reverse proxies you operate. Other forwarding headers are ignored.
