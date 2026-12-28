@@ -92,7 +92,7 @@ jobs:
   image-build:
     # One native build per architecture (no emulation: compiling Rust under QEMU is slow).
     name: Container image (${{ matrix.platform }})
-    needs: release
+    needs: check  # not the archives: servers need no macOS build
     strategy:
       matrix:
         include:
@@ -133,7 +133,7 @@ jobs:
           if-no-files-found: error
   image:
     name: Container image (ghcr.io/payroof/payroof, multi-arch)
-    needs: [release, image-build]
+    needs: image-build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

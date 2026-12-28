@@ -3,6 +3,13 @@
 All notable changes to this project are documented in this file. The format is based
 on Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [0.13.1] - 2026-12-28
+
+### Changed
+
+- The container image is published as soon as the checks pass, without waiting for the macOS
+  archives. 0.13.0 was tagged but never published: this is the first release with its changes.
+
 ## [0.13.0] - 2026-12-28
 
 The API under `/v1`, the webhook format and the database schema are unchanged from 0.12.0.
