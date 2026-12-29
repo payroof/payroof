@@ -3,6 +3,15 @@
 All notable changes to this project are documented in this file. The format is based
 on Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [0.13.2] - 2026-12-29
+
+The API, the webhook format and the database are unchanged.
+
+### Added
+
+- The guide, which the server carries at `/llms.txt`, explains how many small payments share one
+  address, so that they are collected for one network fee.
+
 ## [0.13.1] - 2026-12-28
 
 ### Changed

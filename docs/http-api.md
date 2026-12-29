@@ -300,6 +300,19 @@ namespaced chain and asset identifiers and `destinations[]` are the extension bo
   scans from, so a payment to a returned address is never missed.
 - The reference is a case-sensitive opaque identifier (1–128 ASCII letters/digits or `-._~`).
 
+### One address for many payments
+
+A reference is any name of yours, not only an order's: one for a product or a customer has one address
+that every payment to it shares. Many small payments are then collected at once, for one network fee,
+where an address for each would cost more to collect than it received.
+
+- Call `PUT` before each time you show the address: it is watched for longer, and once paid for good.
+- Every transfer is a webhook of its own, told apart by `transfer`. Payroof doesn't know which order it
+  is for. Ask each open order for an amount of its own (`0.1`, `0.100001`), and match `amount` with
+  `chain` and `asset`.
+- Credit a transfer once, and leave one that fits no order to a person.
+- Everyone who knows the address sees all payments to it.
+
 New references are refused, while repeats keep working, with:
 
 | Error | Meaning |

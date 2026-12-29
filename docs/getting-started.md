@@ -74,6 +74,9 @@ curl -X PUT -H "Authorization: Bearer $TOKEN" \
 }
 ```
 
+For many small payments, let the orders of a product share
+[one address](http-api.md#one-address-for-many-payments) instead: they are collected for one network fee.
+
 Show the buyer the address **of the chain they pay on**: addresses may differ between chains.
 
 > [!IMPORTANT]
